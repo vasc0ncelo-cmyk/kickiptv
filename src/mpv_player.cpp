@@ -205,11 +205,12 @@ static int cb_open(void * /*user_data*/, char *uri, mpv_stream_cb_info *info) {
 
     info->cookie = st;
     info->read_fn = cb_read;
-    // Live da Kick (kicklive://): fluxo continuo SEM posicao. O cb_seek dizia "ok" para qualquer seek, mas a leitura ignora o offset
-    // (le sempre o proximo byte do alimentador): o mpv achava que tinha voltado no arquivo e recebia bytes do ponto errado.
-    // Sem seek_fn o mpv trata como transmissao ao vivo (e nunca tenta voltar no cache).
-    info->seek_fn = !strncmp(u, "kicklive://", 11) ? nullptr : cb_seek;
-    info->size_fn = cb_size;
+    // Live (kicklive:// OU canal IPTV com size=0): SEM seek. Com seek_fn o mpv trata como arquivo,
+    // volta no demuxer-cache apos descontinuidade de PTS e a transmissao REPETE o mesmo trecho.
+    // Sem seek_fn o fluxo so avanca (ponta ao vivo).
+    const bool liveStream = (sz == 0) || !strncmp(u, "kicklive://", 11);
+    info->seek_fn = liveStream ? nullptr : cb_seek;
+    info->size_fn = liveStream ? nullptr : cb_size;
     info->close_fn = cb_close;
     info->cancel_fn = g_io.cancel ? cb_cancel : nullptr;
     return 0;
@@ -842,17 +843,20 @@ bool play(const std::string &url, bool live, long long startSec) {
             logBoth(b);
         }
         g_hwWanted = hw; g_hwChecked = false; g_hwT0 = std::chrono::steady_clock::now();
-        std::string liveOpts = std::string("force-seekable=no,demuxer-max-bytes=20MiB,demuxer-max-back-bytes=1MiB,demuxer-readahead-secs=12,vd-lavc-threads=") + (hw ? "1" : "4");
+        std::string liveOpts = std::string("force-seekable=no,demuxer-max-bytes=20MiB,demuxer-max-back-bytes=0,demuxer-readahead-secs=8,cache=no,vd-lavc-threads=") + (hw ? "1" : "4");
         // Opcoes SO deste arquivo (somem quando ele termina): live Kick = cache pequeno; filme/serie com ponto salvo = "start".
         std::string fileOpts = kickLive ? liveOpts : std::string();
         // Canal ao vivo do IPTV: cache pequeno (como a Kick). Filme/serie e canal usavam o cache grande do boot e enchiam a memoria aos poucos.
-        if (live && !kickLive) fileOpts = "demuxer-max-bytes=32MiB,demuxer-max-back-bytes=1MiB,demuxer-readahead-secs=20";
+        // Canal IPTV: zero bytes "para tras" — com back-bytes o demuxer rebobina apos salto de PTS e o canal fica em loop.
+        if (live && !kickLive) fileOpts = "demuxer-max-bytes=16MiB,demuxer-max-back-bytes=0,demuxer-readahead-secs=8,cache=no";
         if (!live) fileOpts = "demuxer-max-bytes=48MiB,demuxer-max-back-bytes=6MiB,cache-secs=45";   // filme/serie: teto seguro de memoria
         g_curWrap = wrap; g_curBaseOpts = fileOpts; g_curLive = live; g_curKick = kickLive; g_curStart = startSec;   // para a reconexao automatica
         if (!live && startSec > 0) fileOpts += ",start=" + std::to_string(startSec);                // ponto salvo, se houver
         // HLS ao vivo: comecar na PONTA (ultimo segmento). O padrao do ffmpeg e 3 segmentos antes: cada reabertura/reconexao "voltava" ~30 s e a
         // pessoa via o mesmo trecho em loop. VOD fica no padrao.
         mpv_set_property_string(g_mpv, "demuxer-lavf-o", live ? "live_start_index=-1" : "live_start_index=-3");
+        // Live: nao forcar seekable (o padrao do boot e force-seekable=yes e isso faz o demuxer voltar no cache).
+        mpv_set_property_string(g_mpv, "force-seekable", live ? "no" : "yes");
         seekAfter = 0;
         const char *cmd[] = {"loadfile", wrap.c_str(), "replace", fileOpts.empty() ? nullptr : fileOpts.c_str(), nullptr};   // mpv 0.36: sem o indice "0"
         int lrc = mpv_command(g_mpv, cmd);
