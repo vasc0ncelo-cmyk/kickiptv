@@ -587,7 +587,15 @@ static void *kickMpvOpen(void * /*ud*/, const char *url, uint64_t *size_out) {
         }
         auto *s = new KickMpvStream();
         s->url = url; s->lh = lh; s->size = 0;
-        { std::lock_guard<std::mutex> l(lh->sb.m); s->abs = lh->sb.base; }
+        // Sempre comeca na PONTA do buffer (ao vivo). Se comecar em sb.base, o mpv reabre e REPETE
+        // os ultimos 10-30 s ja tocados (o softCap guarda esse trecho atras).
+        {
+            std::lock_guard<std::mutex> l(lh->sb.m);
+            uint64_t end = lh->sb.base + lh->sb.buf.size();
+            // deixa ~1.5 MB atras so para o demuxer achar um keyframe; o resto e ponta ao vivo
+            const uint64_t back = 1536u * 1024u;
+            s->abs = (end > lh->sb.base + back) ? (end - back) : lh->sb.base;
+        }
         if (size_out) *size_out = 0;                             // ao vivo: tamanho desconhecido
         trace("mpv-canal-aberto");
         return s;
@@ -627,7 +635,18 @@ static int64_t kickMpvRead(void *cookie, uint64_t offset, char *buf, uint64_t n)
         if (n > (1u << 20)) n = 1u << 20;
         for (int i = 0; i < 100; i++) {                          // ate ~30 s esperando dados (volta na hora se o mpv cancelar)
             if (s->cancelled.load()) return 0;
-            { std::lock_guard<std::mutex> l(L.sb.m); uint64_t end = L.sb.base + L.sb.buf.size(); if (s->abs < L.sb.base || s->abs > end) s->abs = L.sb.base; }
+            // Se o leitor ficou atras do descarte (ou a frente): vai para a PONTA, NUNCA para sb.base
+            // (ir para base = repetir o trecho antigo e o canal fica em loop de 15-30 s).
+            {
+                std::lock_guard<std::mutex> l(L.sb.m);
+                uint64_t end = L.sb.base + L.sb.buf.size();
+                if (s->abs < L.sb.base) {
+                    const uint64_t back = 1536u * 1024u;
+                    s->abs = (end > L.sb.base + back) ? (end - back) : L.sb.base;
+                } else if (s->abs > end) {
+                    s->abs = end;
+                }
+            }
             int r = L.sb.read((uint8_t *)buf, s->abs, (uint32_t)n, 300);
             if (r > 0) { s->abs += (uint64_t)r; return r; }
             if (L.stop.load() || L.failed.load() || L.ended.load()) { trace("canal-leitura-eof"); return 0; }
