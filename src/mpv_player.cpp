@@ -850,6 +850,9 @@ bool play(const std::string &url, bool live, long long startSec) {
         if (!live) fileOpts = "demuxer-max-bytes=48MiB,demuxer-max-back-bytes=6MiB,cache-secs=45";   // filme/serie: teto seguro de memoria
         g_curWrap = wrap; g_curBaseOpts = fileOpts; g_curLive = live; g_curKick = kickLive; g_curStart = startSec;   // para a reconexao automatica
         if (!live && startSec > 0) fileOpts += ",start=" + std::to_string(startSec);                // ponto salvo, se houver
+        // HLS ao vivo: comecar na PONTA (ultimo segmento). O padrao do ffmpeg e 3 segmentos antes: cada reabertura/reconexao "voltava" ~30 s e a
+        // pessoa via o mesmo trecho em loop. VOD fica no padrao.
+        mpv_set_property_string(g_mpv, "demuxer-lavf-o", live ? "live_start_index=-1" : "live_start_index=-3");
         seekAfter = 0;
         const char *cmd[] = {"loadfile", wrap.c_str(), "replace", fileOpts.empty() ? nullptr : fileOpts.c_str(), nullptr};   // mpv 0.36: sem o indice "0"
         int lrc = mpv_command(g_mpv, cmd);
