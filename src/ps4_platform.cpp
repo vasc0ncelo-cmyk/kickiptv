@@ -32,6 +32,7 @@
 #include "aes128.hpp"
 #include "nativeplayer.hpp"
 #include "mpv_player.hpp"
+#include "tslive.hpp"
 #include "WatchProgress.hpp"
 #include "streambuf.hpp"
 #include "netstream.hpp"
@@ -549,9 +550,14 @@ static void *kickMpvOpen(void * /*ud*/, const char *url, uint64_t *size_out) {
                 std::thread([lh] {                                   // solta sozinha quando o stop chega (a leitura de rede volta ou da timeout)
                   try {                                                // excecao solta numa thread = terminate = app fecha: vira "falha" e o app reabre o canal
                     int fails = 0, cycles = 0; bool first = true;
+                    // Emenda entre reconexoes: o painel fecha a conexao de tempos em tempos e a nova REPETE o que ja foi entregue (e as vezes
+                    // reinicia o relogio). O emendador alinha em pacotes de 188 bytes, descarta a repeticao e mantem PCR/PTS continuos.
+                    TsSplicer sp;
+                    sp.out = [&](const uint8_t *p, size_t n) { lh->sb.append(p, n); lh->total += n; };
                     while (!lh->stop.load()) {
                         uint64_t pos = 0; int status = 0;
                         const double tConn = monoSec();
+                        sp.beginConnection();
                         int r = g_net.streamGet(lh->url, pos, [&](const char *d, size_t n) {
                             if (lh->stop.load()) return false;
                             if (first && n > 0) {                       // 1o dado: tem que ser MPEG-TS (0x47); pagina de erro do painel = recusou
@@ -559,9 +565,17 @@ static void *kickMpvOpen(void * /*ud*/, const char *url, uint64_t *size_out) {
                                 char hb[96]; snprintf(hb, sizeof hb, "canal-1o-dado n=%zu b0=%02X b1=%02X b2=%02X", n, (unsigned char)d[0], n > 1 ? (unsigned char)d[1] : 0, n > 2 ? (unsigned char)d[2] : 0); trace(hb);
                                 if (kickLooksLikeHtml(std::string(d, n < 64 ? n : 64))) { trace("canal-recusado-html"); lh->failed = true; return false; }
                             }
-                            lh->sb.append((const uint8_t *)d, n); lh->total += n; return true;
+                            sp.feed((const uint8_t *)d, n); return true;
                         }, status, 15, false);
+                        sp.endConnection();
                         { char rb[96]; snprintf(rb, sizeof rb, "canal-conexao-fim r=%d http=%d bytes=%llu ciclo=%d", r, status, (unsigned long long)lh->total.load(), cycles); trace(rb); }
+                        if (cycles > 0 || sp.st.dupPkts || sp.st.rebases || sp.st.resyncBytes) {
+                            char eb[220];
+                            snprintf(eb, sizeof eb, "canal-emenda dup=%llu repete=%llu relogio=%llu buraco=%llu corte-pcr=%llu desistiu=%llu resync=%lluB ts=%d",
+                                     (unsigned long long)sp.st.dupPkts, (unsigned long long)sp.st.replays, (unsigned long long)sp.st.rebases, (unsigned long long)sp.st.gaps,
+                                     (unsigned long long)sp.st.fallbacks, (unsigned long long)sp.st.giveUps, (unsigned long long)sp.st.resyncBytes, sp.passthrough() ? 0 : 1);
+                            trace(eb);
+                        }
                         if (lh->stop.load() || r == -2) break;
                         if (r == -1) { lh->failed = true; break; }       // servidor recusou
                         cycles++;
