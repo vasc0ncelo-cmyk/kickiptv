@@ -110,7 +110,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: mpv-${{ github.run_number }}
-          name: Kick IPTV mpv - build ${{ github.run_number }}
+          name: Kick IPTV - build ${{ github.run_number }}
           files: |
             out/*.pkg
             build-log.txt
