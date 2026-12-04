@@ -105,6 +105,9 @@ const int kReconMax = 6;
 unsigned g_audWatchCb = 0;
 std::chrono::steady_clock::time_point g_audWatchT = std::chrono::steady_clock::now(), g_audLastRecT = std::chrono::steady_clock::now();
 int g_audRecN = 0;
+unsigned g_audCbBase = 0;                                // g_audCb quando este arquivo comecou (nenhum callback desde entao = audio nunca iniciou)
+int g_aoReloadN = 0;
+std::chrono::steady_clock::time_point g_aoReloadT = std::chrono::steady_clock::now();
 int g_stallKicks = 0;                                    // tentativas de destravar o video nesta reproducao
 std::chrono::steady_clock::time_point g_lastFrameT = std::chrono::steady_clock::now();
 // quadro reduzido (render interno <= 1280 de largura) e mapa da ampliacao: zerados a cada troca de midia
@@ -717,6 +720,7 @@ bool boot() {
     mpv_set_option_string(g_mpv, "audio-samplerate", "48000");     // o mesmo formato que o teste do SDL abriu (s16 estereo 48 kHz)
     mpv_set_option_string(g_mpv, "audio-format", "s16");
     mpv_set_option_string(g_mpv, "audio-fallback-to-null", "yes");
+    mpv_set_option_string(g_mpv, "gapless-audio", "no");          // cada episodio reabre o audio do zero (o mesmo caminho do 1o play), em vez de reaproveitar o dispositivo do anterior
     {
         // Nao trava a abertura: espera no maximo 2 s pelo teste (que ja deve ter rodado em segundo plano desde o inicio do app).
         const bool sdlOk = sdlAudioWait(2000) == SDL_ST_OK;
@@ -794,6 +798,7 @@ bool play(const std::string &url, bool live, long long startSec) {
         g_stallKicks = 0; g_lastFrameT = std::chrono::steady_clock::now();
         reconResetLocked();                                // midia nova: tentativas da anterior canceladas
         g_audWatchCb = g_audCb.load(); g_audWatchT = g_lastFrameT; g_audLastRecT = g_lastFrameT; g_audRecN = 0;
+        g_audCbBase = g_audCb.load(); g_aoReloadN = 0; g_aoReloadT = g_lastFrameT;
         mpv_set_property_string(g_mpv, "video-sync", "audio");     // a anterior pode ter caido para "desync" (relogio de audio parado)
         resetFrameState();
         applyAoUpgradeLocked();       // SDL ficou pronto depois do 1o boot: este video ja abre com som
@@ -831,13 +836,16 @@ bool play(const std::string &url, bool live, long long startSec) {
             logBoth(b);
         }
         // ---- Qualidade: so canal IPTV ao vivo (live e nao e Kick). Reaplicado A CADA play: Kick/filme/serie voltam ao modo rapido. ----
-        g_hq = live;                                    // IPTV E Kick ao vivo: filtro anti-blocos ligado (antes a Kick ia no modo rapido = imagem quadriculada)
-        g_fullOk = live;
+        // Mesma qualidade para tudo: canais, lives da Kick, filmes e series (filtro anti-blocos ligado + render em resolucao cheia em HD, com queda
+        // automatica para 1280 se a CPU nao der conta). Para voltar ao modo rapido SO nos filmes/series: crie /data/kickiptv_vod_rapido.
+        const bool vodHq = !fileThere("/data/kickiptv_vod_rapido");
+        g_hq = live || vodHq;
+        g_fullOk = live || vodHq;
         g_hqFull = true; g_srcH = 0; g_srcTries = 0; g_hqMs = 0; g_hqN = 0;
         mpv_set_property_string(g_mpv, "vd-lavc-fast", "no");              // sempre exato (o modo rapido gerava blocos/borrao)
         mpv_set_property_string(g_mpv, "vd-lavc-skiploopfilter", g_hq ? "default" : "nonref");
         {
-            char b[160]; snprintf(b, sizeof b, "[kick-hq] play: %s (vd-lavc-fast=%s skiploopfilter=%s)", g_hq ? "live: qualidade ligada" : "modo rapido",
+            char b[160]; snprintf(b, sizeof b, "[kick-hq] play: %s (vd-lavc-fast=%s skiploopfilter=%s)", g_hq ? (live ? "live: qualidade ligada" : "filme/serie: qualidade ligada") : "modo rapido",
                                   "no", g_hq ? "default" : "nonref");
             logBoth(b);
         }
@@ -1047,6 +1055,23 @@ void poll() {
             char tb[100]; snprintf(tb, sizeof tb, "mpv-audio-parado #%d: cb=%u -> reabrindo a porta de audio", g_audRecN, cb);
             tr(tb);
             kickAudioUnblock();
+        }
+    }
+#endif
+#ifdef KICK_SDL_SHIM      // g_audCb so conta com o backend proprio (sceAudioOut)
+    // Audio que NUNCA comecou neste arquivo (ex.: episodio seguinte de uma serie sem som): o video ja roda ha mais de 4 s, ha faixa de audio,
+    // e o backend de audio nao foi chamado nenhuma vez. O vigia acima nao pega isso (so age se o audio ja estava tocando). Recarrega a saida de
+    // audio do mpv (comando "ao-reload"): ele abre o dispositivo de novo. Ate 3 tentativas por arquivo.
+    if (g_open && !g_paused && !g_buffering && g_everRendered && g_aoReloadN < 3 && g_audCb.load() == g_audCbBase) {
+        const auto nw = std::chrono::steady_clock::now();
+        if (std::chrono::duration_cast<std::chrono::milliseconds>(nw - g_aoReloadT).count() >= 4000) {
+            const std::string ac = propStr("audio-codec-name");
+            if (!ac.empty() && ac != "-") {
+                g_aoReloadN++; g_aoReloadT = nw;
+                char tb[140]; snprintf(tb, sizeof tb, "mpv-sem-audio #%d: video rodando, audio nunca iniciou (codec=%s) -> ao-reload", g_aoReloadN, ac.c_str());
+                logBoth(tb);
+                const char *c[] = {"ao-reload", nullptr}; mpv_command_async(g_mpv, 0, c);
+            } else g_aoReloadT = nw;
         }
     }
 #endif
@@ -1376,11 +1401,21 @@ void *shAudioMain(void *arg) {
     if (in->orphan.exchange(true)) delete in;      // fechamento ja desistiu de esperar: quem apaga e a thread
     return nullptr;
 }
+void shClose();
 bool shOpen(const SDL_AudioSpec *want, SDL_AudioSpec *got) {
+    // Troca de episodio: o dispositivo anterior ainda podia estar aberto (g_shCur) ou a porta ainda nao ter sido liberada pelo sistema.
+    // Antes isto devolvia falso na hora, o mpv caia para o audio NULO ("audio-fallback-to-null") e o episodio seguinte tocava mudo.
+    if (g_shCur) { mpv_player::tr("sdl-shim: audio anterior ainda aberto: fechando antes de abrir o novo"); shClose(); }
     std::lock_guard<std::mutex> cl(g_shCtl);
     if (g_shCur || !want || !want->callback) return false;
-    int p = sceAudioOutOpen(0xFF /*usuario do sistema*/, ORBIS_AUDIO_OUT_PORT_TYPE_MAIN, 0, kShGrain, 48000, ORBIS_AUDIO_OUT_PARAM_FORMAT_S16_STEREO);
-    if (p <= 0) { char b[80]; snprintf(b, sizeof b, "sdl-shim: sceAudioOutOpen falhou rc=%d", p); mpv_player::tr(b); return false; }
+    int p = -1;
+    for (int t = 0; t < 8; t++) {                                  // ate ~1,2 s: a porta recem-fechada pode demorar a ficar livre
+        p = sceAudioOutOpen(0xFF /*usuario do sistema*/, ORBIS_AUDIO_OUT_PORT_TYPE_MAIN, 0, kShGrain, 48000, ORBIS_AUDIO_OUT_PARAM_FORMAT_S16_STEREO);
+        if (p > 0) break;
+        char b[80]; snprintf(b, sizeof b, "sdl-shim: sceAudioOutOpen falhou rc=%d (tentativa %d/8)", p, t + 1); mpv_player::tr(b);
+        sceKernelUsleep(150000);
+    }
+    if (p <= 0) return false;
     ShInst *in = new ShInst;
     in->port = p; in->fn = want->callback; in->ud = want->userdata;
     g_shPause.store(true);
