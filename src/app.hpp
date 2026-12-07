@@ -139,9 +139,10 @@ struct App {
             XtreamAcct acct; Playlist xp; std::string msg;
             say("Conectando ao painel IPTV...");
             pf.busy("Conectando ao painel IPTV...");
-            int r = xtreamConnect([&](const std::string &u, std::string &b) { return pf.httpGet(u, b); }, url, acct, xp, msg);
+            int r = xtreamConnect([&](const std::string &u, std::string &b) { return pf.httpGet(u, b); }, url, acct, xp, msg,
+                                  [&]() { return pf.lastHttpStatus(); });
             if (r == 1) { clearXtream(); useXtream(acct, std::move(xp)); return true; }
-            if (r == 2) { say(msg); return false; }
+            if (r == 2 || r == 3) { say(msg); return false; }      // 3 = painel Xtream sem resposta: nao cai na lista M3U inteira
         }
         clearXtream();
         if (useCache) {
