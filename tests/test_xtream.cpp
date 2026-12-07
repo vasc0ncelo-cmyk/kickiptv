@@ -136,6 +136,15 @@ int main() {
       assert(b.list.movies.size() >= 90000 && b.list.movies.size() < 90010 + 5 && !b.prefetching()); }
     // --- painel recusa o login: avisa, nao baixa a lista gigante ---
     { XtFake y; y.authOk = false; App b(y); assert(!b.loadM3U(url) && b.lastStatus.find("recusou") != std::string::npos && !b.list.xtream && y.count("get.php") == 0); }
+    // --- painel Xtream que nao responde (rede/limite de conexoes): tenta de novo, NAO baixa a lista inteira, explica ---
+    {
+        struct Down : XtFake { int fails = 0, status = 0; bool httpGet(const std::string &u, std::string &b) override { if (fails > 0 && u.find("player_api.php") != std::string::npos) { fails--; calls.push_back(u); return false; } return XtFake::httpGet(u, b); } int lastHttpStatus() override { return status; } };
+        { Down y; y.fails = 100; App b(y); assert(!b.loadM3U(url) && b.lastStatus.find("Falha ao conectar no painel IPTV") != std::string::npos && !b.xt.active);
+          assert(y.count("get.php") == 0 && y.count("player_api") >= 3 && b.lastStatus.find("tente de novo") != std::string::npos); }     // 3 tentativas, nenhuma lista M3U
+        { Down y; y.fails = 1; App b(y); assert(b.loadM3U(url) && b.xt.active && y.count("get.php") == 0); }                              // 1 falha so: a 2a tentativa conecta
+        { Down y; y.fails = 100; y.status = 404; App b(y); assert(b.loadM3U(url) && !b.xt.active && b.list.channels.size() == 1); }     // 404: servidor sem API = lista M3U comum
+        { Down y; y.fails = 100; y.status = 503; App b(y); assert(!b.loadM3U(url) && b.lastStatus.find("HTTP 503") != std::string::npos && y.count("get.php") == 0); }
+    }
     // --- painel sem API / link M3U comum: usa a lista M3U ---
     { XtFake y; y.api = false; App b(y); assert(b.loadM3U(url) && !b.xt.active && b.list.channels.size() == 1); }
     { XtFake y; App b(y); assert(b.loadM3U("http://h/lista.m3u") && !b.xt.active && b.list.channels.size() == 1 && y.count("player_api") == 0); }
