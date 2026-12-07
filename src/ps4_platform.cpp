@@ -4100,6 +4100,7 @@ int main() {
     app.tmdbKey = tmdbKey();
     app.prefetch = true;                       // painel Xtream: baixa o catalogo todo em segundo plano ao conectar
     pf.app = &app;
+    app.addonSvc.log = [](const std::string &m) { trace(m.c_str()); };      // addons parte 2: catalogo/meta (so servidor e motivo)
     app.addonMgr.log = [](const std::string &m) { trace(m.c_str()); };      // addons: so o servidor e o motivo (nunca o link inteiro)
     app.addonsStart(4000);                     // addons (parte 1): le /data/kickiptv_addons.txt e baixa os manifests em segundo plano, depois da abertura
     UI ui(app);

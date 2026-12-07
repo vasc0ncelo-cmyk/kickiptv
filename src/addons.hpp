@@ -1,5 +1,5 @@
 #pragma once
-// Addons estilo Stremio - PARTE 1: guardar a lista de links "manifest.json" e ler o que cada addon diz ser (id, nome, tipos, catalogos).
+// Addons estilo Stremio - PARTE 1 (a PARTE 2, catalogo e meta, esta em addoncat.hpp): guardar a lista de links "manifest.json" e ler o que cada addon diz ser (id, nome, tipos, catalogos).
 //  - A lista de links fica em /data/kickiptv_addons.txt (um link por linha), pela configuracao "addons" da plataforma.
 //  - O manifest de cada addon e baixado em SEGUNDO PLANO, por UMA thread so (um de cada vez, prioridade baixa): a tela nunca espera.
 //  - Memoria: o corpo do manifest tem limite (kMaxManifest) e cada campo lido tambem; so o que importa fica guardado.
@@ -26,16 +26,27 @@ static const size_t kMaxStore = 4000;                  // arquivo salvo: a plata
 static const size_t kMaxManifest = 128 * 1024;         // corpo do manifest: manifests reais tem 2-30 KB
 static const size_t kMaxTypes = 16;
 static const size_t kMaxCatalogs = 64;
+static const size_t kMaxExtras = 8;                    // parametros extras por catalogo (search, skip, genre...)
+static const size_t kMaxPrefixes = 8;
 
 enum State { Pending = 0, Loading = 1, Ready = 2, Failed = 3 };
 
-struct Catalog { std::string type, id, name; };
+struct Extra { std::string name; bool required = false; };       // parametro aceito pelo catalogo: "search", "skip", "genre"...
+
+struct Catalog {
+    std::string type, id, name;
+    std::vector<Extra> extras;
+    const Extra *extra(const std::string &n) const { for (auto &e : extras) if (e.name == n) return &e; return nullptr; }
+    bool supports(const std::string &n) const { return extra(n) != nullptr; }
+};
 
 struct Info {
     std::string url;                     // link do manifest.json (normalizado)
     std::string id, name;                // do manifest
     std::vector<std::string> types;      // "movie", "series", "tv", ...
     std::vector<Catalog> catalogs;
+    bool hasCatalog = true, hasMeta = true;   // o manifest oferece esses recursos (sem lista de recursos: assume que sim)
+    std::vector<std::string> metaPrefixes;    // meta so vale para ids que comecam assim (vazio = qualquer id)
     int state = Pending;
     std::string error;                   // motivo, quando state == Failed
 };
@@ -157,6 +168,7 @@ inline bool parseManifest(const std::string &body, Info &out, std::string &err) 
     out.id = id;
     out.name = name.empty() ? id : name;
     out.types.clear(); out.catalogs.clear();
+    out.hasCatalog = out.hasMeta = true; out.metaPrefixes.clear();
     if (const Json *t = j.get("types"); t && t->isArr())
         for (const Json &e : t->arr) {
             if (e.type != Json::Str || out.types.size() >= kMaxTypes) continue;
@@ -172,8 +184,42 @@ inline bool parseManifest(const std::string &body, Info &out, std::string &err) 
             Catalog k; k.type = clean(e.str("type"), 32); k.id = clean(e.str("id"), 64); k.name = clean(e.str("name"), 80);
             if (k.type.empty() || k.id.empty()) continue;
             if (k.name.empty()) k.name = k.id;
+            auto addExtra = [&](const std::string &n, bool req) {
+                std::string nm = clean(n, 32);
+                if (nm.empty()) return;
+                for (auto &x : k.extras) if (x.name == nm) { x.required = x.required || req; return; }
+                if (k.extras.size() < kMaxExtras) { Extra x; x.name = nm; x.required = req; k.extras.push_back(std::move(x)); }
+            };
+            if (const Json *ex = e.get("extra"); ex && ex->isArr())                // formato atual: [{"name":"search","isRequired":false}]
+                for (const Json &x : ex->arr) if (x.isObj()) { const Json *rq = x.get("isRequired"); addExtra(x.str("name"), rq && (rq->type == Json::Bool ? rq->b : rq->n != 0)); }
+            if (const Json *ex = e.get("extraSupported"); ex && ex->isArr())       // formato antigo
+                for (const Json &x : ex->arr) if (x.type == Json::Str) addExtra(x.s, false);
+            if (const Json *ex = e.get("extraRequired"); ex && ex->isArr())
+                for (const Json &x : ex->arr) if (x.type == Json::Str) addExtra(x.s, true);
             out.catalogs.push_back(std::move(k));
         }
+    // recursos: "catalog" e "meta" (texto ou objeto {name, types, idPrefixes}); o idPrefixes do manifest vale para os que nao tem o seu
+    auto prefixes = [&](const Json &holder, std::vector<std::string> &dst) {
+        if (const Json *p = holder.get("idPrefixes"); p && p->isArr())
+            for (const Json &x : p->arr) {
+                if (x.type != Json::Str || dst.size() >= kMaxPrefixes) continue;
+                std::string v = clean(x.s, 32);
+                if (!v.empty()) dst.push_back(v);
+            }
+    };
+    if (const Json *rs = j.get("resources"); rs && rs->isArr()) {
+        out.hasCatalog = out.hasMeta = false;
+        std::vector<std::string> top; prefixes(j, top);
+        for (const Json &e : rs->arr) {
+            std::string nm = e.type == Json::Str ? e.s : (e.isObj() ? e.str("name") : std::string());
+            if (nm == "catalog") out.hasCatalog = true;
+            else if (nm == "meta") {
+                out.hasMeta = true;
+                if (e.isObj()) prefixes(e, out.metaPrefixes);
+                if (out.metaPrefixes.empty()) out.metaPrefixes = top;
+            }
+        }
+    }
     return true;
 }
 
@@ -262,6 +308,7 @@ public:
     }
 
     std::vector<Info> snapshot() { std::lock_guard<std::mutex> l(sh_->m); return sh_->list; }   // copia pequena (no maximo 16 addons)
+    bool get(size_t index, Info &out) { std::lock_guard<std::mutex> l(sh_->m); if (index >= sh_->list.size()) return false; out = sh_->list[index]; return true; }   // um addon (copia)
     size_t count() { std::lock_guard<std::mutex> l(sh_->m); return sh_->list.size(); }
     unsigned version() const { return sh_->ver.load(); }                                          // muda a cada alteracao: a tela so relê quando mudou
     bool busy() { std::lock_guard<std::mutex> l(sh_->m); return sh_->running; }
@@ -356,7 +403,7 @@ private:
                         std::lock_guard<std::mutex> l(sh->m);
                         for (auto &i : sh->list) {
                             if (i.url != url || i.state != Loading) continue;     // foi removido (ou mandado baixar de novo) enquanto baixava
-                            if (ok) { i.id = got.id; i.name = got.name; i.types = got.types; i.catalogs = got.catalogs; i.state = Ready; i.error.clear(); }
+                            if (ok) { i.id = got.id; i.name = got.name; i.types = got.types; i.catalogs = got.catalogs; i.hasCatalog = got.hasCatalog; i.hasMeta = got.hasMeta; i.metaPrefixes = got.metaPrefixes; i.state = Ready; i.error.clear(); }
                             else { i.state = Failed; i.error = err; }
                             sh->ver++;
                             break;

@@ -2,6 +2,7 @@
 #include "thrprio.hpp"
 #include <ctime>
 // Logica do app independente de plataforma (testavel no PC).
+#include "addoncat.hpp"
 #include "addons.hpp"
 #include "kick.hpp"
 #include "kickapi.hpp"
@@ -113,6 +114,7 @@ struct App {
     bool prefetch = false;                                 // painel Xtream: baixa as categorias todas em segundo plano ao conectar
     kickapi::Client kickClient;                            // token da API oficial da Kick (em cache)
     addons::Manager addonMgr;                              // addons estilo Stremio (parte 1): links salvos + id/nome/tipos/catalogos em segundo plano
+    addons::Service addonSvc;                              // addons estilo Stremio (parte 2): paginas de catalogo (busca/skip) e meta em segundo plano
     explicit App(Platform &p) : pf(p) { kickClient.setCredentials(kickClientId(), kickClientSecret()); }
     ~App() { stopPrefetch(0.3); stopHeroInfo(0.3); }
     App(const App &) = delete;
@@ -124,10 +126,29 @@ struct App {
     // Chamar so da thread principal. delayMs: espera antes de consultar a rede (o app termina de abrir primeiro).
     void addonsStart(int delayMs = 4000) {
         Platform *plat = &pf;
+        addons::Fetch fetch = [plat](const std::string &u, std::string &b, size_t cap) { return plat->httpGetCapped(u, b, cap); };
         addonMgr.setIo([plat] { return plat->loadSetting("addons"); },
                        [plat](const std::string &v) { plat->saveSetting("addons", v); },
-                       [plat](const std::string &u, std::string &b, size_t cap) { return plat->httpGetCapped(u, b, cap); });
+                       fetch);
+        addonSvc.setFetch(fetch);
         addonMgr.start(delayMs);
+    }
+    // Parte 2: pede uma pagina do catalogo 'catIdx' do addon 'addonIdx' (search vazio = sem busca; skip 0 = primeira pagina) ou o meta de um titulo.
+    // Nao bloqueia: guarde a 'key' e pergunte depois (addonSvc.state / catalogGet / metaGet, relendo so quando addonSvc.version() mudar).
+    bool addonCatalog(size_t addonIdx, size_t catIdx, const std::string &search, int skip, std::string &key) {
+        addons::Info a;
+        if (!addonMgr.get(addonIdx, a) || a.state != addons::Ready) { say("Addon: o manifest ainda nao foi lido"); return false; }
+        if (catIdx >= a.catalogs.size()) { say("Addon: catalogo inexistente"); return false; }
+        std::string err;
+        if (!addonSvc.requestCatalog(a, a.catalogs[catIdx], search, skip, key, err)) { say("Addon: " + err); return false; }
+        return true;
+    }
+    bool addonMeta(size_t addonIdx, const std::string &type, const std::string &id, std::string &key) {
+        addons::Info a;
+        if (!addonMgr.get(addonIdx, a) || a.state != addons::Ready) { say("Addon: o manifest ainda nao foi lido"); return false; }
+        std::string err;
+        if (!addonSvc.requestMeta(a, type, id, key, err)) { say("Addon: " + err); return false; }
+        return true;
     }
     bool addonAdd(const std::string &link) {
         std::string err;
