@@ -738,7 +738,6 @@ struct UI {
     }
     bool listLocked() const { return !defaultUrl.empty(); }
     bool hasSavedList() const { return !m3uUrl.empty(); }
-    // Paineis em ordem: so categorias Xtream (sem baixar M3U gigante nos links com user/senha).
     void loadSavedList() {
         std::vector<std::string> urls;
         if (!m3uUrl.empty()) urls.push_back(m3uUrl);

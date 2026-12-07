@@ -750,8 +750,9 @@ struct Ps4Platform : Platform {
     std::atomic<int> lastStatus_{0};
     bool httpGet(const std::string &url, std::string &body) override {
         int st = 0;
-        bool ok = g_net.get(url, body, st, 48u * 1024 * 1024);      // categorias de paineis grandes passam de 1,5 MB de JSON
-        lastStatus_ = ok ? st : 0;
+        // 30 s: paineis IPTV (player_api) costumam demorar na 1a resposta; 15 s gerava "sem resposta" e nenhuma categoria.
+        bool ok = g_net.get(url, body, st, 48u * 1024 * 1024, nullptr, nullptr, 30);
+        lastStatus_ = ok ? st : (st > 0 ? st : 0);
         return ok && st >= 200 && st < 300;
     }
     std::function<void(const std::string &)> busyFn;             // desenha um quadro antes de uma consulta que bloqueia (categoria, detalhes)

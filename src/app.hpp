@@ -133,18 +133,17 @@ struct App {
     void noteAccount(const std::string &url) { XtreamAcct a; if (xtreamParse(url, a)) metaAcct = a; else metaAcct = XtreamAcct(); }
     void clearXtream() { stopPrefetch(0.5); xt = XtState(); metaCache.clear(); }
 
-    // Painel Xtream (user+pass no link): so categorias via API.
-    // Link comum sem painel: baixa M3U (testes e listas simples).
+    // Painel Xtream (user+pass): so categorias. Link comum: M3U (testes).
     bool loadM3U(const std::string &url, bool useCache = false) {
         noteAccount(url);
         {
             XtreamAcct acct; Playlist xp; std::string msg;
             say("Conectando ao painel IPTV...");
             pf.busy("Conectando ao painel IPTV...");
+            // 5 tentativas, backoff maior: painel lento/limite de conexao
             int r = xtreamConnect([&](const std::string &u, std::string &b) { return pf.httpGet(u, b); }, url, acct, xp, msg,
-                                  [&]() { return pf.lastHttpStatus(); });
+                                  [&]() { return pf.lastHttpStatus(); }, 5, 800);
             if (r == 1) { clearXtream(); useXtream(acct, std::move(xp)); return true; }
-            // Painel com user/senha: NAO baixa a lista M3U gigante (so categorias). Tenta outro painel no loadSavedList.
             if (r == 2 || r == 3) { say(msg); return false; }
         }
         clearXtream();

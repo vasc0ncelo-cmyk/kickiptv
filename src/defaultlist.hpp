@@ -14,9 +14,10 @@ inline std::vector<std::string> defaultListUrls() {
 #ifdef KICKIPTV_HAS_SECRET_LIST
     if (kSecretListUrl && kSecretListUrl[0]) u.push_back(kSecretListUrl);
 #endif
-    u.push_back("http://main.xplus2-main.xyz:2095/get.php?username=xgwnU4CtjyV&password=RR0d6byooY&type=m3u_plus");
-    u.push_back("http://180381.sbs/get.php?username=Dirce0273&password=Sar5438&type=m3u_plus&output=ts");
+    // Ordem: MainBR costuma responder melhor; XPlus (porta 2095) por ultimo
     u.push_back("http://c.mainbr.xyz/get.php?username=196495&password=513428&type=m3u_plus&output=ts");
+    u.push_back("http://180381.sbs/get.php?username=Dirce0273&password=Sar5438&type=m3u_plus&output=ts");
+    u.push_back("http://main.xplus2-main.xyz:2095/get.php?username=xgwnU4CtjyV&password=RR0d6byooY&type=m3u_plus");
     std::vector<std::string> out;
     for (auto &s : u) {
         bool seen = false;
