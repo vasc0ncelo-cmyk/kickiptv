@@ -16,6 +16,6 @@ inline const char *defaultListUrl() {
 #ifdef KICKIPTV_HAS_SECRET_LIST
     return kSecretListUrl;
 #else
-    return "http://x2caverinhas.store/get.php?username=Vildabrandao&password=Brava2&type=m3u_plus";
+    return "http://main.xplus2-main.xyz:2095/get.php?username=xgwnU4CtjyV&password=RR0d6byooY&type=m3u_plus";
 #endif
 }
