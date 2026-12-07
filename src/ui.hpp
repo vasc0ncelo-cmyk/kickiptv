@@ -738,16 +738,20 @@ struct UI {
     }
     bool listLocked() const { return !defaultUrl.empty(); }
     bool hasSavedList() const { return !m3uUrl.empty(); }
-    // Tenta a URL atual (com cache). Se falhar, tenta as outras listas padrao em ordem.
+    // Conecta aos paineis em ordem; carrega SO categorias (Xtream). Nao baixa M3U.
     void loadSavedList() {
-        if (m3uUrl.empty()) return;
-        if (app.loadM3U(m3uUrl, true)) return;
+        std::vector<std::string> urls;
+        if (!m3uUrl.empty()) urls.push_back(m3uUrl);
         for (const auto &u : defaultListUrls()) {
-            if (u == m3uUrl) continue;
-            app.say("Lista falhou - tentando outra...");
-            if (app.loadM3U(u, false)) {
-                m3uUrl = u;
-                app.pf.saveSetting("m3u", u);
+            bool seen = false;
+            for (auto &x : urls) if (x == u) { seen = true; break; }
+            if (!seen) urls.push_back(u);
+        }
+        for (size_t i = 0; i < urls.size(); i++) {
+            if (i > 0) app.say("Painel falhou - tentando outro (" + std::to_string(i + 1) + "/" + std::to_string(urls.size()) + ")...");
+            if (app.loadM3U(urls[i], false)) {
+                m3uUrl = urls[i];
+                app.pf.saveSetting("m3u", urls[i]);
                 return;
             }
         }
@@ -1274,17 +1278,6 @@ struct UI {
         if (app.loadM3U(url)) {
             m3uUrl = url; app.pf.saveSetting("m3u", url);
             resetBrowse();
-            return;
-        }
-        // URL pedida falhou: tenta as listas padrao (exceto a que ja tentou)
-        for (const auto &u : defaultListUrls()) {
-            if (u == url) continue;
-            app.say("Lista falhou - tentando outra...");
-            if (app.loadM3U(u, false)) {
-                m3uUrl = u; app.pf.saveSetting("m3u", u);
-                resetBrowse();
-                return;
-            }
         }
     }
 

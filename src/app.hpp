@@ -133,60 +133,26 @@ struct App {
     void noteAccount(const std::string &url) { XtreamAcct a; if (xtreamParse(url, a)) metaAcct = a; else metaAcct = XtreamAcct(); }
     void clearXtream() { stopPrefetch(0.5); xt = XtState(); metaCache.clear(); }
 
-    bool loadM3U(const std::string &url, bool useCache = false) {
+    // Carrega SO as categorias via player_api (Xtream). Nao baixa a lista M3U inteira.
+    // Itens de cada categoria entram depois, ao abrir a categoria (ensureCategory).
+    bool loadM3U(const std::string &url, bool /*useCache*/ = false) {
         noteAccount(url);
-        {   // painel Xtream? (so quando o link tem usuario e senha) -> categorias pela API, sem baixar a lista gigante
-            XtreamAcct acct; Playlist xp; std::string msg;
-            say("Conectando ao painel IPTV...");
-            pf.busy("Conectando ao painel IPTV...");
-            int r = xtreamConnect([&](const std::string &u, std::string &b) { return pf.httpGet(u, b); }, url, acct, xp, msg,
-                                  [&]() { return pf.lastHttpStatus(); });
-            if (r == 1) { clearXtream(); useXtream(acct, std::move(xp)); return true; }
-            if (r == 2 || r == 3) { say(msg); return false; }      // 3 = painel Xtream sem resposta: nao cai na lista M3U inteira
-        }
         clearXtream();
-        if (useCache) {
-            int r = loadCached(url);
-            if (r == 1) return true;
-            if (r == -1) return false;          // cancelado
-        }
-        PlaylistBuilder b;
-        size_t bytes = 0;
-        bool oom = false;
-        say("Baixando lista M3U...  (O cancela)");
-        pf.cacheBegin();
-        bool ok = pf.httpStream(url, [&](const char *d, size_t n) {
-            pf.cacheWrite(d, n);                 // a copia local recebe tudo, mesmo que o parse fique sem memoria
-            try { b.feed(d, n); } catch (const std::bad_alloc &) { oom = true; return false; }
-            bytes += n;
-            say("Baixando lista M3U... " + fmtMB(bytes) + "  |  " + std::to_string(b.count()) + " itens  (O cancela)");
-            return true;
-        });
-        try { b.finish(); } catch (...) {}
-        size_t total = b.count();
-        pf.cacheEnd(url, ok && total > 0);       // so vira a lista salva se baixou tudo
-        if (oom) {
-            if (total == 0) { say("Memoria insuficiente para carregar a lista"); return false; }
-            list = b.take();
-            say("Aviso: acabou a memoria, so parte da lista foi carregada - " + summary());
+        XtreamAcct acct; Playlist xp; std::string msg;
+        say("Conectando ao painel IPTV...");
+        pf.busy("Conectando ao painel IPTV...");
+        int r = xtreamConnect([&](const std::string &u, std::string &b) { return pf.httpGet(u, b); }, url, acct, xp, msg,
+                              [&]() { return pf.lastHttpStatus(); });
+        if (r == 1) {
+            useXtream(acct, std::move(xp));
             return true;
         }
-        if (!ok) {
-            if (pf.wasCancelled()) { say("Download da lista cancelado"); return false; }
-            if (total == 0) { say("Falha ao baixar a lista M3U: " + httpReason(pf.lastHttpStatus())); return false; }
-            // a conexao caiu no meio: aproveita o que ja chegou
-            list = b.take();
-            say("Aviso: lista incompleta (conexao caiu) - " + summary());
-            return true;
-        }
-        if (total == 0) {
-            std::string pv = bodyPreview(pf.lastBodyHead());
-            say("Falha: o link nao devolveu uma lista M3U valida" + (pv.empty() ? std::string() : " - o provedor respondeu: \"" + pv + "\""));
+        if (r == 2 || r == 3) {
+            say(msg.empty() ? "Falha ao conectar ao painel IPTV" : msg);
             return false;
         }
-        list = b.take();
-        say(summary() + truncNote());
-        return true;
+        say("Este link nao e um painel Xtream (categorias). Use get.php com username e password.");
+        return false;
     }
 
     // 1 = carregou da copia salva | 0 = nao tem copia valida (baixa) | -1 = o usuario cancelou
