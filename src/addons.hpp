@@ -1,0 +1,381 @@
+#pragma once
+// Addons estilo Stremio - PARTE 1: guardar a lista de links "manifest.json" e ler o que cada addon diz ser (id, nome, tipos, catalogos).
+//  - A lista de links fica em /data/kickiptv_addons.txt (um link por linha), pela configuracao "addons" da plataforma.
+//  - O manifest de cada addon e baixado em SEGUNDO PLANO, por UMA thread so (um de cada vez, prioridade baixa): a tela nunca espera.
+//  - Memoria: o corpo do manifest tem limite (kMaxManifest) e cada campo lido tambem; so o que importa fica guardado.
+//  - NAO faz catalogo, meta, stream, player nem progresso (partes seguintes).
+// Independente de plataforma: a rede e o disco entram por funcoes (testavel no PC).
+#include "thrprio.hpp"
+#include <atomic>
+#include <chrono>
+#include <cstring>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "json.hpp"
+
+namespace addons {
+
+static const size_t kMaxAddons = 16;                   // quantos links cabem
+static const size_t kMaxUrl = 400;                     // tamanho de um link
+static const size_t kMaxStore = 4000;                  // arquivo salvo: a plataforma le no maximo ~4 KB das configuracoes
+static const size_t kMaxManifest = 128 * 1024;         // corpo do manifest: manifests reais tem 2-30 KB
+static const size_t kMaxTypes = 16;
+static const size_t kMaxCatalogs = 64;
+
+enum State { Pending = 0, Loading = 1, Ready = 2, Failed = 3 };
+
+struct Catalog { std::string type, id, name; };
+
+struct Info {
+    std::string url;                     // link do manifest.json (normalizado)
+    std::string id, name;                // do manifest
+    std::vector<std::string> types;      // "movie", "series", "tv", ...
+    std::vector<Catalog> catalogs;
+    int state = Pending;
+    std::string error;                   // motivo, quando state == Failed
+};
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Texto
+
+inline std::string lower(std::string s) { for (auto &c : s) if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a'); return s; }
+
+inline bool endsWithNoCase(const std::string &s, const char *suffix) {
+    size_t n = strlen(suffix);
+    return s.size() >= n && lower(s.substr(s.size() - n)) == suffix;
+}
+
+// Texto de um campo do manifest: sem caracteres de controle, sem espacos nas pontas e no maximo 'maxLen' bytes (sem cortar um caractere UTF-8 ao meio).
+inline std::string clean(const std::string &s, size_t maxLen) {
+    std::string o;
+    for (unsigned char c : s) {
+        if (o.size() >= maxLen) break;
+        o += (c < 32 || c == 127) ? ' ' : (char)c;
+    }
+    if (o.size() < s.size()) {                               // cortou: se parou no meio de um caractere, tira o pedaco
+        while (!o.empty() && ((unsigned char)o.back() & 0xC0) == 0x80) o.pop_back();
+        if (!o.empty() && (unsigned char)o.back() >= 0xC0) o.pop_back();
+    }
+    size_t a = 0, b = o.size();
+    while (a < b && o[a] == ' ') a++;
+    while (b > a && o[b - 1] == ' ') b--;
+    return o.substr(a, b - a);
+}
+
+// "https://host/..." -> "host" (para o log: o link inteiro pode ter chave/token do usuario)
+inline std::string hostOf(const std::string &url) {
+    size_t p = url.find("://");
+    if (p == std::string::npos) return "";
+    size_t a = p + 3, b = url.find_first_of("/?", a);
+    return url.substr(a, b == std::string::npos ? std::string::npos : b - a);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Link do manifest
+
+// Aceita http://, https:// e stremio:// (vira https://). Se o link nao termina em manifest.json, acrescenta (o endereco do addon sem o arquivo tambem vale).
+// Tira espacos nas pontas e o #fragmento; mantem o ?query (alguns addons guardam a configuracao nele).
+inline bool normalizeUrl(const std::string &in, std::string &out, std::string *err = nullptr) {
+    auto fail = [&](const char *m) { if (err) *err = m; return false; };
+    size_t a = 0, b = in.size();
+    while (a < b && (unsigned char)in[a] <= ' ') a++;
+    while (b > a && (unsigned char)in[b - 1] <= ' ') b--;
+    std::string s = in.substr(a, b - a);
+    if (s.empty()) return fail("link vazio");
+    if (s.size() > kMaxUrl) return fail("link muito longo");
+    for (unsigned char c : s) if (c <= ' ' || c == 127) return fail("link com espaco ou caractere invalido");
+    size_t p = s.find("://");
+    if (p == std::string::npos || p == 0) return fail("use um link http://, https:// ou stremio://");
+    std::string scheme = lower(s.substr(0, p));
+    if (scheme == "stremio") scheme = "https";
+    else if (scheme != "http" && scheme != "https") return fail("use um link http://, https:// ou stremio://");
+    std::string rest = s.substr(p + 3);
+    size_t h = rest.find('#');
+    if (h != std::string::npos) rest.resize(h);
+    std::string query;
+    size_t q = rest.find('?');
+    if (q != std::string::npos) { query = rest.substr(q); rest.resize(q); }
+    size_t sl = rest.find('/');
+    std::string host = sl == std::string::npos ? rest : rest.substr(0, sl);
+    std::string path = sl == std::string::npos ? "" : rest.substr(sl);
+    if (host.empty() || host.find('@') != std::string::npos) return fail("link sem o endereco do servidor");
+    host = lower(host);
+    while (!path.empty() && path.back() == '/') path.pop_back();
+    if (!endsWithNoCase(path, "/manifest.json")) path += "/manifest.json";
+    out = scheme + "://" + host + path + query;
+    if (out.size() > kMaxUrl) return fail("link muito longo");
+    return true;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Arquivo salvo (um link por linha; linhas com # sao comentario)
+
+inline std::string serialize(const std::vector<std::string> &urls) {
+    std::string o = "# Kick IPTV - addons (um link manifest.json por linha)\n";
+    for (auto &u : urls) { o += u; o += '\n'; }
+    return o;
+}
+
+inline std::vector<std::string> parseStored(const std::string &text) {
+    std::vector<std::string> v;
+    size_t i = 0;
+    while (i <= text.size() && v.size() < kMaxAddons) {
+        size_t e = text.find('\n', i);
+        if (e == std::string::npos) e = text.size();
+        std::string line = text.substr(i, e - i);
+        i = e + 1;
+        size_t a = 0;
+        while (a < line.size() && (unsigned char)line[a] <= ' ') a++;
+        if (a >= line.size() || line[a] == '#') continue;
+        std::string u;
+        if (!normalizeUrl(line, u)) continue;                 // linha estragada: ignora so ela
+        bool dup = false;
+        for (auto &x : v) if (x == u) { dup = true; break; }
+        if (!dup) v.push_back(u);
+    }
+    return v;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Manifest
+
+// Le id, name, types e catalogs. false = 'err' explica. Resposta cortada no meio (conexao caiu) ou que nao e JSON e erro, nunca "meio addon".
+inline bool parseManifest(const std::string &body, Info &out, std::string &err) {
+    jsonp::Reader r{body.data(), body.data() + body.size()};
+    Json j;
+    bool ok = jsonp::parseValue(r, j);
+    if (!ok) { err = j.isObj() ? "manifest.json incompleto (a conexao caiu)" : "a resposta nao e um manifest.json"; return false; }
+    if (!j.isObj()) { err = "a resposta nao e um manifest.json"; return false; }
+    std::string id = clean(j.str("id"), 128);
+    if (id.empty()) { err = "manifest.json sem \"id\""; return false; }
+    std::string name = clean(j.str("name"), 80);
+    out.id = id;
+    out.name = name.empty() ? id : name;
+    out.types.clear(); out.catalogs.clear();
+    if (const Json *t = j.get("types"); t && t->isArr())
+        for (const Json &e : t->arr) {
+            if (e.type != Json::Str || out.types.size() >= kMaxTypes) continue;
+            std::string s = clean(e.s, 32);
+            if (s.empty()) continue;
+            bool dup = false;
+            for (auto &x : out.types) if (x == s) { dup = true; break; }
+            if (!dup) out.types.push_back(s);
+        }
+    if (const Json *c = j.get("catalogs"); c && c->isArr())
+        for (const Json &e : c->arr) {
+            if (!e.isObj() || out.catalogs.size() >= kMaxCatalogs) continue;
+            Catalog k; k.type = clean(e.str("type"), 32); k.id = clean(e.str("id"), 64); k.name = clean(e.str("name"), 80);
+            if (k.type.empty() || k.id.empty()) continue;
+            if (k.name.empty()) k.name = k.id;
+            out.catalogs.push_back(std::move(k));
+        }
+    return true;
+}
+
+inline std::string httpWhy(int st) {
+    if (st <= 0) return "sem resposta do servidor";
+    if (st == 401 || st == 403) return "o servidor recusou o acesso (HTTP " + std::to_string(st) + ")";
+    if (st == 404) return "manifest.json nao encontrado (HTTP 404)";
+    if (st == 429) return "muitas consultas ao servidor (HTTP 429)";
+    if (st >= 500) return "o servidor do addon esta com problema (HTTP " + std::to_string(st) + ")";
+    return "HTTP " + std::to_string(st);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Gerenciador: lista salva + download em segundo plano. Chame start/add/remove/refresh SO da thread principal; snapshot/version de qualquer uma.
+
+using Fetch = std::function<int(const std::string &url, std::string &body, size_t maxBytes)>;   // retorna o status HTTP (0 = sem resposta); nao pode guardar mais que maxBytes
+using LoadFn = std::function<std::string()>;
+using SaveFn = std::function<void(const std::string &)>;
+
+class Manager {
+public:
+    std::function<void(const std::string &)> log;        // diagnostico (so o endereco do servidor, nunca o link inteiro)
+
+    Manager() : sh_(std::make_shared<Shared>()) {}
+    ~Manager() { stop(0.3); }
+    Manager(const Manager &) = delete;
+    Manager &operator=(const Manager &) = delete;
+
+    void setIo(LoadFn load, SaveFn save, Fetch fetch) { load_ = std::move(load); save_ = std::move(save); fetch_ = std::move(fetch); }
+
+    // Le a lista salva e comeca a baixar os manifests depois de 'delayMs' (nao disputa a rede com a abertura do app). Nao bloqueia.
+    void start(int delayMs = 0) {
+        if (!loaded_) {
+            loaded_ = true;
+            std::vector<std::string> urls = parseStored(load_ ? load_() : std::string());
+            std::lock_guard<std::mutex> l(sh_->m);
+            sh_->list.clear();
+            for (auto &u : urls) { Info i; i.url = u; sh_->list.push_back(std::move(i)); }
+            sh_->ver++;
+        }
+        kick(delayMs);
+    }
+
+    // Adiciona e salva. false = 'err' explica (link invalido, repetido, limite). Nao bloqueia: o manifest vem em segundo plano.
+    bool add(const std::string &text, std::string &err) {
+        std::string u;
+        if (!normalizeUrl(text, u, &err)) return false;
+        std::string ser;
+        {
+            std::lock_guard<std::mutex> l(sh_->m);
+            for (auto &i : sh_->list) if (i.url == u) { err = "este addon ja esta na lista"; return false; }
+            if (sh_->list.size() >= kMaxAddons) { err = "limite de addons atingido"; return false; }
+            std::vector<std::string> urls = urlsLocked();
+            urls.push_back(u);
+            ser = serialize(urls);
+            if (ser.size() > kMaxStore) { err = "limite de addons atingido"; return false; }
+            Info i; i.url = u; sh_->list.push_back(std::move(i));
+            sh_->ver++;
+        }
+        if (save_) save_(ser);
+        kick(0);
+        return true;
+    }
+
+    bool remove(size_t index) {
+        std::string ser;
+        {
+            std::lock_guard<std::mutex> l(sh_->m);
+            if (index >= sh_->list.size()) return false;
+            sh_->list.erase(sh_->list.begin() + (long)index);
+            ser = serialize(urlsLocked());
+            sh_->ver++;
+        }
+        if (save_) save_(ser);
+        return true;
+    }
+
+    // Baixa de novo (um ou todos). Quem ja esta carregando nao e repetido.
+    void refresh(size_t index) {
+        { std::lock_guard<std::mutex> l(sh_->m); if (index >= sh_->list.size() || sh_->list[index].state == Loading) return; sh_->list[index].state = Pending; sh_->ver++; }
+        kick(0);
+    }
+    void refreshAll() {
+        { std::lock_guard<std::mutex> l(sh_->m); for (auto &i : sh_->list) if (i.state != Loading) i.state = Pending; sh_->ver++; }
+        kick(0);
+    }
+
+    std::vector<Info> snapshot() { std::lock_guard<std::mutex> l(sh_->m); return sh_->list; }   // copia pequena (no maximo 16 addons)
+    size_t count() { std::lock_guard<std::mutex> l(sh_->m); return sh_->list.size(); }
+    unsigned version() const { return sh_->ver.load(); }                                          // muda a cada alteracao: a tela so relê quando mudou
+    bool busy() { std::lock_guard<std::mutex> l(sh_->m); return sh_->running; }
+
+    // Para a thread (espera ate 'waitSec'; se ela ainda estiver numa consulta de rede, solta e ela termina sozinha).
+    void stop(double waitSec = 0.3) {
+        auto sh = sh_;
+        sh->stop = true;
+        auto until = std::chrono::steady_clock::now() + std::chrono::duration<double>(waitSec);
+        for (;;) {
+            { std::lock_guard<std::mutex> l(sh->m); if (!sh->running) break; }
+            if (std::chrono::steady_clock::now() >= until) break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        bool done; { std::lock_guard<std::mutex> l(sh->m); done = !sh->running; }
+        if (th_.joinable()) { if (done) th_.join(); else th_.detach(); }
+    }
+
+private:
+    struct Shared {
+        std::mutex m;
+        std::vector<Info> list;
+        std::atomic<bool> stop{false};
+        std::atomic<unsigned> ver{0};
+        bool running = false;
+    };
+    std::shared_ptr<Shared> sh_;
+    std::thread th_;
+    LoadFn load_;
+    SaveFn save_;
+    Fetch fetch_;
+    bool loaded_ = false;
+
+    std::vector<std::string> urlsLocked() const { std::vector<std::string> v; for (auto &i : sh_->list) v.push_back(i.url); return v; }
+
+    static void pause(const std::shared_ptr<Shared> &sh, int ms) {
+        for (int t = 0; t < ms && !sh->stop.load(); t += 10) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+
+    // Baixa e le um manifest (ate 2 tentativas se o servidor nao respondeu ou esta com problema).
+    static bool fetchOne(const Fetch &fetch, const std::shared_ptr<Shared> &sh, const std::string &url, Info &out, std::string &err) {
+        std::string body;
+        int st = 0;
+        for (int a = 0; a < 2; a++) {
+            body.clear();
+            try { st = fetch ? fetch(url, body, kMaxManifest) : 0; } catch (...) { st = 0; body.clear(); }
+            if (st >= 200 && st < 300) break;
+            if (st >= 400 && st < 500 && st != 408 && st != 429) break;     // recusado de vez: tentar de novo nao muda
+            if (a == 0) pause(sh, 600);
+            if (sh->stop.load()) { err = "cancelado"; return false; }
+        }
+        if (!(st >= 200 && st < 300)) { err = httpWhy(st); return false; }
+        if (body.size() > kMaxManifest) { err = "manifest.json grande demais (acima de 128 KB)"; return false; }
+        if (body.empty()) { err = "resposta vazia"; return false; }
+        out.url = url;
+        return parseManifest(body, out, err);
+    }
+
+    void kick(int delayMs) {
+        auto sh = sh_;
+        bool start = false;
+        {
+            std::lock_guard<std::mutex> l(sh->m);
+            if (sh->stop.load() || sh->running) return;             // se ja roda, ela mesma pega os pendentes
+            bool any = false;
+            for (auto &i : sh->list) if (i.state == Pending) { any = true; break; }
+            if (!any) return;
+            sh->running = true; start = true;
+        }
+        if (!start) return;
+        if (th_.joinable()) th_.join();                            // a anterior ja terminou (running estava falso)
+        Fetch fetch = fetch_;
+        auto logf = log;
+        th_ = std::thread([sh, fetch, logf, delayMs] {
+            bgPrio();
+            try {
+                pause(sh, delayMs);
+                for (;;) {
+                    std::string url;
+                    {
+                        std::lock_guard<std::mutex> l(sh->m);
+                        if (sh->stop.load()) { sh->running = false; return; }
+                        Info *next = nullptr;
+                        for (auto &i : sh->list) if (i.state == Pending) { next = &i; break; }
+                        if (!next) { sh->running = false; return; }
+                        next->state = Loading; url = next->url; sh->ver++;
+                    }
+                    Info got; std::string err;
+                    bool ok = false;
+                    try { ok = fetchOne(fetch, sh, url, got, err); } catch (...) { ok = false; err = "erro interno ao ler o manifest"; }
+                    {
+                        std::lock_guard<std::mutex> l(sh->m);
+                        for (auto &i : sh->list) {
+                            if (i.url != url || i.state != Loading) continue;     // foi removido (ou mandado baixar de novo) enquanto baixava
+                            if (ok) { i.id = got.id; i.name = got.name; i.types = got.types; i.catalogs = got.catalogs; i.state = Ready; i.error.clear(); }
+                            else { i.state = Failed; i.error = err; }
+                            sh->ver++;
+                            break;
+                        }
+                    }
+                    if (logf) {
+                        try {
+                            if (ok) logf("addon-ok " + hostOf(url) + " tipos=" + std::to_string(got.types.size()) + " catalogos=" + std::to_string(got.catalogs.size()));
+                            else logf("addon-falhou " + hostOf(url) + " " + err);
+                        } catch (...) {}
+                    }
+                    pause(sh, 300);                                 // respiro entre addons: a rede continua livre para capas e video
+                }
+            } catch (...) {
+                std::lock_guard<std::mutex> l(sh->m);
+                sh->running = false;                                // excecao solta numa thread fecharia o app inteiro
+            }
+        });
+    }
+};
+
+}  // namespace addons

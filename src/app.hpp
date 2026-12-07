@@ -2,6 +2,7 @@
 #include "thrprio.hpp"
 #include <ctime>
 // Logica do app independente de plataforma (testavel no PC).
+#include "addons.hpp"
 #include "kick.hpp"
 #include "kickapi.hpp"
 #include "kickkey.hpp"
@@ -83,6 +84,9 @@ struct Platform {
     virtual bool httpApi(const char * /*method*/, const std::string & /*url*/, const std::string & /*authHeader*/, const std::string & /*body*/,
                          std::string & /*out*/, int & /*status*/) { return false; }
     virtual std::string lastBodyHead() { return ""; }                                // primeiros bytes da ultima lista baixada (para mostrar o que o provedor respondeu)
+    // Consulta PEQUENA com limite de tamanho (manifest de addon): nao pode guardar mais que ~maxBytes na memoria. Retorna o status HTTP (0 = sem resposta).
+    // A versao padrao usa httpGet (testes / plataformas simples); o chamador descarta o que passar do limite.
+    virtual int httpGetCapped(const std::string &url, std::string &body, size_t /*maxBytes*/) { return httpGet(url, body) ? 200 : lastHttpStatus(); }
     virtual int lastHttpStatus() { return 0; }                                       // status HTTP da ultima consulta (0 = sem resposta)
     virtual std::string loadSetting(const std::string &) { return ""; }              // dados guardados (ex.: "m3u", "kick")
     virtual void saveSetting(const std::string &, const std::string &) {}
@@ -108,12 +112,29 @@ struct App {
     std::unordered_map<std::string, DetailMeta> metaCache; // "m:<id>" filmes, "s:<id>" series
     bool prefetch = false;                                 // painel Xtream: baixa as categorias todas em segundo plano ao conectar
     kickapi::Client kickClient;                            // token da API oficial da Kick (em cache)
+    addons::Manager addonMgr;                              // addons estilo Stremio (parte 1): links salvos + id/nome/tipos/catalogos em segundo plano
     explicit App(Platform &p) : pf(p) { kickClient.setCredentials(kickClientId(), kickClientSecret()); }
     ~App() { stopPrefetch(0.3); stopHeroInfo(0.3); }
     App(const App &) = delete;
     App &operator=(const App &) = delete;
 
     void say(const std::string &m) { lastStatus = m; }
+
+    // ---- Addons (parte 1). Tudo roda fora da thread da tela; a lista fica em /data/kickiptv_addons.txt (configuracao "addons").
+    // Chamar so da thread principal. delayMs: espera antes de consultar a rede (o app termina de abrir primeiro).
+    void addonsStart(int delayMs = 4000) {
+        Platform *plat = &pf;
+        addonMgr.setIo([plat] { return plat->loadSetting("addons"); },
+                       [plat](const std::string &v) { plat->saveSetting("addons", v); },
+                       [plat](const std::string &u, std::string &b, size_t cap) { return plat->httpGetCapped(u, b, cap); });
+        addonMgr.start(delayMs);
+    }
+    bool addonAdd(const std::string &link) {
+        std::string err;
+        if (addonMgr.add(link, err)) { say("Addon adicionado: lendo o manifest em segundo plano"); return true; }
+        say("Addon: " + err);
+        return false;
+    }
 
     static std::string fmtMB(size_t bytes) {
         char b[32]; snprintf(b, sizeof b, "%.1f MB", bytes / 1048576.0); return b;

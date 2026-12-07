@@ -755,6 +755,13 @@ struct Ps4Platform : Platform {
         lastStatus_ = ok ? st : (st > 0 ? st : 0);
         return ok && st >= 200 && st < 300;
     }
+    // Consulta pequena com LIMITE de memoria (manifest de addon): le no maximo maxBytes (+ um bloco de 32 KB). Retorna o status HTTP (0 = sem resposta).
+    // Timeout curto (8 s): a consulta segura a trava de rede (httpMx) e nao pode atrapalhar capas e video.
+    int httpGetCapped(const std::string &url, std::string &body, size_t maxBytes) override {
+        int st = 0;
+        bool ok = g_net.get(url, body, st, maxBytes, nullptr, nullptr, 8);
+        return ok ? st : 0;
+    }
     std::function<void(const std::string &)> busyFn;             // desenha um quadro antes de uma consulta que bloqueia (categoria, detalhes)
     void busy(const std::string &m) override { if (busyFn) busyFn(m); }
     int lastHttpStatus() override { return lastStatus_.load(); }
@@ -4093,6 +4100,8 @@ int main() {
     app.tmdbKey = tmdbKey();
     app.prefetch = true;                       // painel Xtream: baixa o catalogo todo em segundo plano ao conectar
     pf.app = &app;
+    app.addonMgr.log = [](const std::string &m) { trace(m.c_str()); };      // addons: so o servidor e o motivo (nunca o link inteiro)
+    app.addonsStart(4000);                     // addons (parte 1): le /data/kickiptv_addons.txt e baixa os manifests em segundo plano, depois da abertura
     UI ui(app);
     if (fileExists("/data/kickiptv_sem_efeitos")) { ui.fxMax = 0; ui.fxLevel = 0; trace("efeitos: desligados (/data/kickiptv_sem_efeitos)"); }
     trace("ui-ok");
