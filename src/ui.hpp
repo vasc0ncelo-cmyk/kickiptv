@@ -534,14 +534,16 @@ inline void uiHeart(Renderer &r, int cx, int cy, int size, unsigned c) {
 // O desenho e por software (CPU), entao efeitos que mexem na tela inteira a cada quadro deixam o app lento.
 // Com tudo 'false' a tela PARA quando nada muda (0% de CPU) e so o trecho que mudou e redesenhado.
 // Quer de volta o visual animado? Mude para true (custa fluidez no PS4).
-#ifndef KICK_UI_FANCY
-#define KICK_UI_FANCY 0
+// Efeitos visuais, em niveis (o app sobe/desce sozinho conforme o custo real dos quadros, ver UI::fxReport):
+//   0 = parado (so redesenha o que muda);
+//   1 = transicoes entre telas, entrada escalonada do Inicio, foco que desliza, CARROSSEL que passa sozinho (com barra de tempo);
+//   2 = tudo do nivel 1 + brilho do foco "respirando", riscos de neon pulsando e particulas subindo.
+// Para travar um nivel maximo na compilacao: -DKICK_UI_FX_MAX=0/1/2. No console: arquivo /data/kickiptv_sem_efeitos desliga tudo.
+#ifndef KICK_UI_FX_MAX
+#define KICK_UI_FX_MAX 2
 #endif
-#ifndef KICK_UI_BREATHING
-#define KICK_UI_BREATHING 0
-#endif
-constexpr bool kUiFancyTransitions = KICK_UI_FANCY != 0;   // deslizar/aparecer ao trocar de tela, entrada escalonada do Inicio, troca deslizante do banner
-constexpr bool kUiBreathing = KICK_UI_BREATHING != 0;      // brilho do foco "respirando", riscos de neon pulsando e particulas subindo
+constexpr int kUiFxMax = KICK_UI_FX_MAX;
+constexpr double kHeroAutoSec = 7.0;                       // tempo de cada filme no carrossel do Inicio
 
 struct UI {
     App &app;
@@ -586,6 +588,22 @@ struct UI {
     // ---- animacao ----
     // tick(t) roda uma vez por quadro; as telas leem animT/animDt e os valores suavizados (sm). Nenhum som: a interface e silenciosa.
     double animT = 0, fadeAt = -10, lastTickT = 0;     // relogio, quando a tela mudou
+    int fxLevel = kUiFxMax, fxMax = kUiFxMax;          // nivel de efeitos atual / maximo permitido
+    bool fxTrans() const { return fxLevel >= 1; }      // transicoes, foco suave, carrossel automatico
+    bool fxBreath() const { return fxLevel >= 2; }     // brilho respirando, neon pulsando, particulas
+    double fxEma_ = 0.02, fxChangeT_ = -100; int fxSlow_ = 0, fxFast_ = 0;
+    int heroProgDrawn_ = -1;                           // passo da barra de tempo do carrossel ja desenhado (so redesenha quando muda)
+    int heroProgStep(double t) const { double p = (t - heroAuto) / kHeroAutoSec; if (p < 0) p = 0; if (p > 1) p = 1; return (int)(p * 28.0); }
+    // Governador: o laco principal informa o custo (s) de cada quadro animado. Lento de forma sustentada -> desce um nivel;
+    // rapido por muito tempo -> sobe um nivel (ate fxMax). Devolve true se o nivel mudou.
+    bool fxReport(double cost) {
+        fxEma_ = fxEma_ * 0.9 + cost * 0.1;
+        const bool cool = animT - fxChangeT_ > 6.0;
+        if (fxEma_ > 0.055) { fxFast_ = 0; if (++fxSlow_ >= 24 && cool && fxLevel > 0) { fxLevel--; fxSlow_ = 0; fxChangeT_ = animT; fxEma_ = 0.03; return true; } }
+        else if (fxEma_ < 0.022) { fxSlow_ = 0; if (++fxFast_ >= 900 && animT - fxChangeT_ > 40.0 && fxLevel < fxMax) { fxLevel++; fxFast_ = 0; fxChangeT_ = animT; return true; } }
+        else { if (fxSlow_ > 0) fxSlow_--; fxFast_ = 0; }
+        return false;
+    }
     float animDt = 0.033f;                              // duracao do ultimo quadro (s)
     int fadeSig = -1, trDir = 1;                        // trDir: de que lado a tela nova entra (+1 direita, -1 esquerda)
     int prevScreenDepth = 0, prevTabSig = 0;
@@ -618,7 +636,7 @@ struct UI {
     bool wantsFrames() const { return screen != Screen::Help && screen != Screen::Donate; }     // as telas de texto/QR ficam paradas
     // valor que desliza ate 'target' (velocidade em 1/s). Na 1a vez ja nasce no alvo.
     float sm(int id, float target, float speed = 14.f) {
-        (void)id; (void)speed; return target;      // SEM animacao: o foco vai direto ao alvo
+        if (!fxTrans()) { (void)id; (void)speed; return target; }      // sem efeitos: o foco vai direto ao alvo
         auto it = smv_.find(id);
         if (it == smv_.end()) { smv_[id] = target; return target; }
         if (smFrozen_) return it->second;                                                         // 2a passada do mesmo quadro: nao avanca de novo
@@ -630,11 +648,11 @@ struct UI {
     // O quadro e desenhado em duas passadas (1a: so descobre o que mudou; 2a: pinta so esse trecho). Na 2a, as animacoes ficam congeladas.
     void freezeAnim(bool f) { smFrozen_ = f; }
     // Tem alguma animacao em andamento? (senao a tela fica parada e o app nao redesenha nada)
-    bool animating() const { return smBusy_ || (kUiFancyTransitions && (animT - fadeAt < 1.1 || animT - heroT0 < 0.5)) || (kUiBreathing && screen != Screen::Help && screen != Screen::Donate); }
+    bool animating() const { return smBusy_ || (fxTrans() && (animT - fadeAt < 1.1 || animT - heroT0 < 0.5)) || (fxBreath() && screen != Screen::Help && screen != Screen::Donate); }
     // O laco principal pergunta isto: precisa desenhar um quadro agora?
     bool needsFrame(double t) const {
         if (animating()) return true;
-        if (screen == Screen::Home && hero.size() > 1 && t - heroAuto > 2.0) return true;       // o banner passa sozinho
+        if (fxTrans() && screen == Screen::Home && hero.size() > 1 && (t - heroAuto > kHeroAutoSec || heroProgStep(t) != heroProgDrawn_)) return true;   // o banner passa sozinho (e a barra de tempo anda)
         return false;
     }
     // Coisas que chegam de threads (backdrop/sinopse/logo do banner): chamar de tempos em tempos no laco principal. true = mudou algo.
@@ -644,7 +662,7 @@ struct UI {
         heroRebuild(); heroApplyInfo();
         return v != heroInfoVer_ || n != hero.size();
     }
-    float pulse() const { return kUiBreathing ? 0.80f + 0.20f * uiSin((float)animT * 3.2f) : 0.90f; }   // brilho do foco (fixo; "respirando" so com kUiBreathing)
+    float pulse() const { return fxBreath() ? 0.80f + 0.20f * uiSin((float)animT * 3.2f) : 0.90f; }   // brilho do foco (fixo; "respirando" so no nivel de efeitos 2)
     int pk(int base) const { return (int)(base * pulse()); }
     static bool looksLikeError(const std::string &m) {
         return m.find("Falha") != std::string::npos || m.find("offline") != std::string::npos || m.find("inválido") != std::string::npos ||
@@ -1345,7 +1363,7 @@ struct UI {
         if (dbg) dbg("ui-header-ok");
         if (screen == Screen::Home) renderHome(r);          // o Inicio anima a propria entrada, bloco por bloco
         else {
-            const float age = (float)(animT - fadeAt), e = kUiFancyTransitions ? uiEaseOut(age / 0.34f) : 1.f;
+            const float age = (float)(animT - fadeAt), e = fxTrans() ? uiEaseOut(age / 0.34f) : 1.f;
             auto body = [&](Renderer &q) {
                 if (screen == Screen::Help) renderHelp(q); else if (screen == Screen::Donate) renderDonate(q);
                 else if (screen == Screen::Detail) renderDetail(q); else renderList(q);

@@ -4093,6 +4093,7 @@ int main() {
     app.prefetch = true;                       // painel Xtream: baixa o catalogo todo em segundo plano ao conectar
     pf.app = &app;
     UI ui(app);
+    if (fileExists("/data/kickiptv_sem_efeitos")) { ui.fxMax = 0; ui.fxLevel = 0; trace("efeitos: desligados (/data/kickiptv_sem_efeitos)"); }
     trace("ui-ok");
     g_covers.setFetchW([](int worker, const std::string &url0, std::string &body) -> bool {
         if (!kCoversOn) return false;
@@ -4292,6 +4293,9 @@ int main() {
             sceVideoOutSubmitFlip(vh, back, ORBIS_VIDEO_OUT_FLIP_VSYNC, 0); back = (back + 1) % 3;
         }
         animCost = nowSec() - tp0;
+        if (ui.animating() || ui.fxTrans()) {   // governador de efeitos: desce/sobe o nivel conforme o custo REAL dos quadros do menu
+            if (ui.fxReport(animCost)) { char fb[80]; snprintf(fb, sizeof fb, "efeitos: nivel %d (quadro medio %.0f ms)", ui.fxLevel, ui.fxEma_ * 1000); trace(fb); }
+        }
         {   // diagnostico de lentidao: quadros do menu que passam de 70 ms (maximo 30 linhas no log)
             static int slow = 0, total = 0;
             static double pfT = 0, pfSum = 0, pfMax = 0; static int pfN = 0, pfSlow = 0;           // resumo a cada 5 s de uso do menu

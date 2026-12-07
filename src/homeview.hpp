@@ -164,7 +164,7 @@ inline void UI::heroTick(double t) {
     heroRebuild();
     heroApplyInfo();
     if (heroAuto <= 0) heroAuto = t;
-    if (false && t - heroAuto > 2.0) {         // troca automatica do banner desligada (sem animacao)
+    if (fxTrans() && t - heroAuto > kHeroAutoSec) {         // o banner passa sozinho (nivel de efeitos >= 1)
         int n = (int)hero.size();
         if (n > 1) { heroFrom = heroCur; heroCur = (heroCur + 1) % n; heroT0 = t; }
         heroAuto = t;
@@ -184,8 +184,8 @@ inline void UI::heroOpen() {
 inline void UI::drawAmbient(Renderer &r) {
     const int W = r.width();
     const float t = (float)animT;
-    // brilho que "respira" nos riscos de neon dos cantos (parado quando kUiBreathing = false)
-    int a = kUiBreathing ? (int)(14 + 10 * uiSin(t * 1.3f)) : 14;
+    // brilho que "respira" nos riscos de neon dos cantos (parado quando os efeitos nivel 2 estao desligados)
+    int a = fxBreath() ? (int)(14 + 10 * uiSin(t * 1.3f)) : 14;
     // tracos de neon nos cantos (como na referencia)
     const unsigned G = 0xFF53FC18;
     uiBand(r, 100, 150, 0, 260, uiAlpha(G, 190), nullptr);   uiBand(r, 175, 195, 0, 260, uiAlpha(G, 130), nullptr);   uiBand(r, 230, 420, 0, 260, uiAlpha(G, 22), nullptr);
@@ -194,8 +194,8 @@ inline void UI::drawAmbient(Renderer &r) {
     uiBand(r, (float)W + 640, (float)W + 700, 560, 1080, uiAlpha(G, 90), nullptr);
     uiBand(r, 160, 178, 0, 300, uiAlpha(0xFF53FC18, a), nullptr);
     uiBand(r, (float)W + 40 + 65, (float)W + 40 + 83, 0, 300, uiAlpha(0xFF53FC18, a), nullptr);
-    // pontinhos verdes subindo devagar (redesenho continuo: so com kUiBreathing)
-    if (kUiBreathing) for (int i = 0; i < 14; i++) {
+    // pontinhos verdes subindo devagar (redesenho continuo: so no nivel de efeitos 2)
+    if (fxBreath()) for (int i = 0; i < 14; i++) {
         float ph = uiFrac(t * (0.018f + 0.004f * (i % 4)) + i * 0.137f);
         int x = (int)((uiFrac(i * 0.6180339f) * 0.96f + 0.02f) * W + 12 * uiSin(t * 0.6f + i));
         int y = (int)(r.height() * (1.f - ph));
@@ -316,14 +316,14 @@ inline void UI::renderHome(Renderer &r) {
     heroApplyInfo();
     requestHomeCovers();
     const float age = (float)(animT - fadeAt);
-    auto intro = [&](float delay) { return kUiFancyTransitions ? uiEaseOut((age - delay) / 0.5f) : 1.f; };      // 0..1 por bloco (escalonado)
+    auto intro = [&](float delay) { return fxTrans() ? uiEaseOut((age - delay) / 0.5f) : 1.f; };      // 0..1 por bloco (escalonado)
 
     // ---------- carrossel ----------
     {
         UiFx fx(r, 0, (int)((1.f - intro(0.0f)) * 40.f), intro(0.0f));
         Renderer &q = fx;
         const int cx = 283, cy = 168, cw = 1358, chh = 432;
-        float tw = kUiFancyTransitions ? uiEaseInOut((float)(animT - heroT0) / 0.45f) : 1.f;      // progresso da troca de slide (sem animacao: troca seca)
+        float tw = fxTrans() ? uiEaseInOut((float)(animT - heroT0) / 0.45f) : 1.f;      // progresso da troca de slide (sem animacao: troca seca)
         int n = (int)hero.size();
         int dirm = 0;
         if (tw < 1.f && n > 1) dirm = ((heroCur - heroFrom + n) % n) == 1 ? 1 : -1;
@@ -345,10 +345,16 @@ inline void UI::renderHome(Renderer &r) {
             auto chev = [&](int x, int dir) { heroChevron(q, x, ay, dir, GREEN); };
             chev(222, -1); chev(1695, 1);
             const int gap = 26, dx0 = 960 - (n - 1) * gap / 2, dy = cy + chh - 26;
+            heroProgDrawn_ = heroProgStep(animT);
+            const float prog = (float)heroProgDrawn_ / 28.f;               // barra de tempo: o ponto ativo vai enchendo ate o proximo filme
             for (int i = 0; i < n; i++) {
                 float on = sm(950 + i, i == heroCur ? 1.f : 0.f, 14.f);
                 int wd = 10 + (int)(on * 22);
-                q.roundRect(dx0 + i * gap - wd / 2, dy - 5, wd, 10, 5, on > 0.5f ? GREEN : 0xFF5A5A5A);
+                const int bx = dx0 + i * gap - wd / 2;
+                if (fxTrans() && i == heroCur && on > 0.5f) {
+                    q.roundRect(bx, dy - 5, wd, 10, 5, uiAlpha(GREEN, 90));
+                    q.roundRect(bx, dy - 5, 10 + (int)((wd - 10) * prog), 10, 5, GREEN);
+                } else q.roundRect(bx, dy - 5, wd, 10, 5, on > 0.5f ? GREEN : 0xFF5A5A5A);
             }
         }
     }
