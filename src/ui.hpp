@@ -2,6 +2,7 @@
 // Navegacao e desenho das telas. Independente de plataforma: o PS4 so implementa Renderer + leitura do pad.
 // Telas: Home (banner + 4 atalhos + lista M3U), Kick TV (digitar @streamer) e listas (Filmes / Series / Canais).
 #include "app.hpp"
+#include "defaultlist.hpp"
 #include "coverurl.hpp"
 #include "detailmeta.hpp"
 #include "donate.hpp"
@@ -737,7 +738,20 @@ struct UI {
     }
     bool listLocked() const { return !defaultUrl.empty(); }
     bool hasSavedList() const { return !m3uUrl.empty(); }
-    void loadSavedList() { if (!m3uUrl.empty()) app.loadM3U(m3uUrl, true); }   // true = usa a copia salva (nao baixa de novo)
+    // Tenta a URL atual (com cache). Se falhar, tenta as outras listas padrao em ordem.
+    void loadSavedList() {
+        if (m3uUrl.empty()) return;
+        if (app.loadM3U(m3uUrl, true)) return;
+        for (const auto &u : defaultListUrls()) {
+            if (u == m3uUrl) continue;
+            app.say("Lista falhou - tentando outra...");
+            if (app.loadM3U(u, false)) {
+                m3uUrl = u;
+                app.pf.saveSetting("m3u", u);
+                return;
+            }
+        }
+    }
 
     // Itens da tela Kick TV
     enum { KA_TYPE = 0, KA_LAST = 1, KA_LIVES = 2, KA_FAVS = 3, KA_HIST = 4, KA_ENTRY = 100 };
@@ -1260,6 +1274,17 @@ struct UI {
         if (app.loadM3U(url)) {
             m3uUrl = url; app.pf.saveSetting("m3u", url);
             resetBrowse();
+            return;
+        }
+        // URL pedida falhou: tenta as listas padrao (exceto a que ja tentou)
+        for (const auto &u : defaultListUrls()) {
+            if (u == url) continue;
+            app.say("Lista falhou - tentando outra...");
+            if (app.loadM3U(u, false)) {
+                m3uUrl = u; app.pf.saveSetting("m3u", u);
+                resetBrowse();
+                return;
+            }
         }
     }
 
