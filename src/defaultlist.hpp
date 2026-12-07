@@ -16,6 +16,7 @@ inline std::vector<std::string> defaultListUrls() {
 #endif
     u.push_back("http://main.xplus2-main.xyz:2095/get.php?username=xgwnU4CtjyV&password=RR0d6byooY&type=m3u_plus");
     u.push_back("http://180381.sbs/get.php?username=Dirce0273&password=Sar5438&type=m3u_plus&output=ts");
+    u.push_back("http://c.mainbr.xyz/get.php?username=196495&password=513428&type=m3u_plus&output=ts");
     std::vector<std::string> out;
     for (auto &s : u) {
         bool seen = false;
