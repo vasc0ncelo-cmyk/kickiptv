@@ -1,5 +1,4 @@
 #pragma once
-// Paineis Xtream (so categorias via player_api). Ordem de tentativa.
 #include <string>
 #include <vector>
 
