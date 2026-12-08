@@ -117,7 +117,7 @@ struct App {
     bool prefetch = false;                                 // painel Xtream: baixa as categorias todas em segundo plano ao conectar
     kickapi::Client kickClient;                            // token da API oficial da Kick (em cache)
     addons::Manager addonMgr;                              // addons estilo Stremio (parte 1): links salvos + id/nome/tipos/catalogos em segundo plano
-    struct AddonCatRef { std::string addonUrl, type, id; bool skipOk = false, more = false; int nextSkip = 0; };
+    struct AddonCatRef { std::string addonUrl, type, id, genre; bool skipOk = false, more = false; int nextSkip = 0; };
     struct AddonSrc { std::string addonUrl, type, id; };       // de que addon veio um filme/serie
     std::vector<AddonCatRef> addonCats_;                   // categorias dos addons (Category::id = posicao aqui)
     std::unordered_map<std::string, AddonSrc> addonSrc_;   // "stremio:movie/ID" ou nome da serie -> de que addon veio
@@ -183,14 +183,25 @@ struct App {
             if (any) providers++;
         }
         std::string sig;
+        auto push = [&](const addons::Info &a, const addons::Catalog &c, const std::string &genre, const std::string &label) {
+            AddonCatRef r; r.addonUrl = a.url; r.type = c.type; r.id = c.id; r.genre = genre; r.skipOk = c.supports("skip");
+            refs.push_back(r);
+            names.push_back(label + (providers > 1 ? "  -  " + (a.name.empty() ? addons::hostOf(a.url) : a.name) : std::string()));
+            sig += a.url + "|" + c.type + "|" + c.id + "|" + genre + "|" + names.back() + "\n";
+        };
         for (auto &a : infos) {
             if (a.state != addons::Ready || !a.hasCatalog) continue;
+            const addons::Catalog *genreCat[2] = {nullptr, nullptr};          // por tipo: o 1o catalogo que lista generos vira uma categoria por genero
             for (auto &c : a.catalogs) {
-                if (!addonCatalogUsable(c)) continue;
-                AddonCatRef r; r.addonUrl = a.url; r.type = c.type; r.id = c.id; r.skipOk = c.supports("skip");
-                refs.push_back(r);
-                names.push_back(c.name + (providers > 1 ? "  -  " + (a.name.empty() ? addons::hostOf(a.url) : a.name) : std::string()));
-                sig += a.url + "|" + c.type + "|" + c.id + "|" + names.back() + "\n";
+                if (c.type != "movie" && c.type != "series") continue;
+                const addons::Extra *g = c.extra("genre");
+                const int ti = c.type == "movie" ? 0 : 1;
+                if (g && !g->options.empty() && !genreCat[ti]) genreCat[ti] = &c;
+                if (addonCatalogUsable(c)) push(a, c, "", c.name);
+            }
+            for (int ti = 0; ti < 2; ti++) {
+                if (!genreCat[ti]) continue;
+                for (auto &opt : genreCat[ti]->extra("genre")->options) push(a, *genreCat[ti], opt, addonGenreName(opt));
             }
         }
         if (refs.empty() || sig == addonSig_) return false;
@@ -205,6 +216,15 @@ struct App {
         list.xtream = true;                                    // categorias sob demanda (mesmo caminho do painel Xtream)
         say("Addons: " + std::to_string(list.movieCats.size()) + " catalogos de filmes | " + std::to_string(list.seriesCats.size()) + " de series");
         return true;
+    }
+    static std::string addonGenreName(const std::string &g) {            // generos do Stremio (ingles) -> portugues; o que nao esta na tabela fica como veio
+        static const char *tbl[][2] = {{"Action","Ação"},{"Adventure","Aventura"},{"Animation","Animação"},{"Biography","Biografia"},{"Comedy","Comédia"},{"Crime","Crime"},
+            {"Documentary","Documentário"},{"Drama","Drama"},{"Family","Família"},{"Fantasy","Fantasia"},{"History","História"},{"Horror","Terror"},{"Music","Música"},
+            {"Musical","Musical"},{"Mystery","Mistério"},{"Romance","Romance"},{"Sci-Fi","Ficção científica"},{"Science Fiction","Ficção científica"},{"Sport","Esporte"},
+            {"Thriller","Suspense"},{"War","Guerra"},{"Western","Faroeste"},{"Film-Noir","Film noir"},{"Game-Show","Game show"},{"News","Notícias"},{"Reality-TV","Reality"},
+            {"Talk-Show","Talk show"},{"Short","Curta-metragem"},{"Kids","Infantil"},{"Soap","Novela"},{"Action & Adventure","Ação e aventura"},{"Sci-Fi & Fantasy","Ficção e fantasia"}};
+        for (auto &r : tbl) if (g == r[0]) return r[1];
+        return g;
     }
     // catalogo que da para abrir sozinho: filme/serie, sem parametro obrigatorio alem de busca/paginacao... e que nao e so de busca
     static bool addonCatalogUsable(const addons::Catalog &c) {
@@ -276,7 +296,7 @@ struct App {
         for (auto &k : a.catalogs) if (k.type == ref.type && k.id == ref.id) { cat = &k; break; }
         if (!cat) { say("Falha ao carregar: o catalogo nao existe mais no addon"); return false; }
         std::string key, err;
-        if (!addonSvc.requestCatalog(a, *cat, "", skip, key, err)) { say("Falha ao carregar: " + err); return false; }
+        if (!addonSvc.requestCatalog(a, *cat, "", skip, key, err, ref.genre)) { say("Falha ao carregar: " + err); return false; }
         const std::string msg = "Carregando \"" + c.name + "\"...";
         int st = addonWait(key, msg.c_str());
         addons::CatalogPage pg;

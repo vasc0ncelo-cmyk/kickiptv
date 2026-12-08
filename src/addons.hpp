@@ -12,6 +12,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <algorithm>
 #include <string>
 #include <thread>
 #include <vector>
@@ -31,7 +32,8 @@ static const size_t kMaxPrefixes = 8;
 
 enum State { Pending = 0, Loading = 1, Ready = 2, Failed = 3 };
 
-struct Extra { std::string name; bool required = false; };       // parametro aceito pelo catalogo: "search", "skip", "genre"...
+static const size_t kMaxOptions = 40;                  // valores sugeridos por parametro (generos)
+struct Extra { std::string name; bool required = false; std::vector<std::string> options; };   // options: valores que o catalogo lista (ex.: generos)       // parametro aceito pelo catalogo: "search", "skip", "genre"...
 
 struct Catalog {
     std::string type, id, name;
@@ -205,7 +207,17 @@ inline bool parseManifest(const std::string &body, Info &out, std::string &err) 
                 if (k.extras.size() < kMaxExtras) { Extra x; x.name = nm; x.required = req; k.extras.push_back(std::move(x)); }
             };
             if (const Json *ex = e.get("extra"); ex && ex->isArr())                // formato atual: [{"name":"search","isRequired":false}]
-                for (const Json &x : ex->arr) if (x.isObj()) { const Json *rq = x.get("isRequired"); addExtra(x.str("name"), rq && (rq->type == Json::Bool ? rq->b : rq->n != 0)); }
+                for (const Json &x : ex->arr) if (x.isObj()) {
+                    const Json *rq = x.get("isRequired"); addExtra(x.str("name"), rq && (rq->type == Json::Bool ? rq->b : rq->n != 0));
+                    const Json *op = x.get("options"); std::string nm = clean(x.str("name"), 32);
+                    if (op && op->isArr() && !nm.empty())
+                        for (auto &ke : k.extras) if (ke.name == nm)
+                            for (const Json &o : op->arr) {
+                                if (o.type != Json::Str || ke.options.size() >= kMaxOptions) continue;
+                                std::string v = clean(o.s, 40);
+                                if (!v.empty() && std::find(ke.options.begin(), ke.options.end(), v) == ke.options.end()) ke.options.push_back(v);
+                            }
+                }
             if (const Json *ex = e.get("extraSupported"); ex && ex->isArr())       // formato antigo
                 for (const Json &x : ex->arr) if (x.type == Json::Str) addExtra(x.s, false);
             if (const Json *ex = e.get("extraRequired"); ex && ex->isArr())

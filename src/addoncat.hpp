@@ -308,8 +308,9 @@ public:
 
     // Pede uma pagina de catalogo (search vazio = sem busca; skip 0 = primeira pagina). Nao bloqueia.
     // key: identifica o pedido para catalogGet/state. Pedir de novo o que ja esta guardado ou a caminho nao baixa de novo.
-    bool requestCatalog(const Info &a, const Catalog &c, const std::string &search, int skip, std::string &key, std::string &err) {
+    bool requestCatalog(const Info &a, const Catalog &c, const std::string &search, int skip, std::string &key, std::string &err, const std::string &genre = std::string()) {
         std::vector<std::pair<std::string, std::string>> extra;
+        if (!genre.empty()) extra.push_back({"genre", clean(genre, 40)});
         std::string q = clean(search, 100);
         if (!q.empty()) extra.push_back({"search", q});
         else if (!search.empty()) { err = "busca vazia"; return false; }
