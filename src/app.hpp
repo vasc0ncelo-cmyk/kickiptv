@@ -165,7 +165,11 @@ struct App {
     static constexpr size_t kAddonMaxCatItems = 400;           // itens por categoria (paginas extras abrem ao chegar no fim da lista)
 
     // Chamar sempre (ex.: a cada 0,25 s): quando os manifests mudam, refaz as categorias. true = as listas mudaram.
+    std::string srcMode;                                       // fonte de filmes/series escolhida: "iptv" | "addons" | "" (automatico: addons quando houver catalogo)
+    void addonResetSig() { addonSig_.clear(); addonSeenVer_ = ~0u; }      // forca refazer as categorias dos addons na proxima conferencia
     bool addonsPoll() {
+        if (srcMode == "iptv") { if (addonMode) { addonMode = false; addonSig_.clear(); } return false; }
+        if (addonMode && !list.xtream) addonResetSig();                     // a lista M3U foi recarregada por cima: refaz
         const unsigned v = addonMgr.version();
         if (v == addonSeenVer_) return false;
         addonSeenVer_ = v;
@@ -204,7 +208,14 @@ struct App {
                 for (auto &opt : genreCat[ti]->extra("genre")->options) push(a, *genreCat[ti], opt, addonGenreName(opt));
             }
         }
-        if (refs.empty() || sig == addonSig_) return false;
+        if (refs.empty()) {                                    // nenhum catalogo (addon removido/offline): sai do modo addons
+            if (!addonMode) return false;
+            addonMode = false; addonSig_.clear(); addonCats_.clear(); addonSrc_.clear(); addonMovieIdx_.clear();
+            std::vector<Entry>().swap(list.movies); list.movieCats.clear(); list.seriesCats.clear(); list.seriesTree.clear(); list.seriesInfo.clear(); list.seriesEpisodes = 0;
+            list.xtream = false;
+            return true;
+        }
+        if (sig == addonSig_) return false;
         addonSig_ = sig; addonMode = true; addonCats_ = refs;
         std::vector<Entry>().swap(list.movies);                // canais (se houver lista M3U) ficam; filmes e series passam a vir dos addons
         list.movieCats.clear(); list.seriesCats.clear(); list.seriesTree.clear(); list.seriesInfo.clear(); list.seriesEpisodes = 0;

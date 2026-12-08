@@ -35,10 +35,13 @@ struct Keyboard {
         return s;
     }
     void open(const std::string &initial, bool url, int mode = 0) {
-        text = initial; cx = cy = 0; shift = false; lock = false; symbols = false; isUrl = url || mode == 1;
+        text = initial; cx = cy = 0; shift = false; lock = false; symbols = false; isUrl = url || mode == 1 || mode == 3;
         if (mode == 2) {
             maxLen = 80; title = "Buscar";
             subtitle = "X digita  |  #+ = simbolos  |  △ espaco  |  R1 OK";
+        } else if (mode == 3) {
+            maxLen = 500; title = "Link do addon (manifest.json)";
+            subtitle = "Selecione #+ = para simbolos  |  aceita https:// e stremio://";
         } else if (isUrl) {
             maxLen = 500; title = "Endereco da lista M3U";
             subtitle = "Selecione #+ = para simbolos  |  vazio+OK remove lista";

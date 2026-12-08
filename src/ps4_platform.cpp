@@ -5261,7 +5261,7 @@ int main() {
         }
         if (pf.kbdRequested) {                    // X em "Digitar @streamer": abre o teclado na tela
             pf.kbdRequested = false;
-            kbd.open(ui.textInitial(), ui.textKind == 2, ui.textKind == 3 ? 2 : (ui.textKind == 2 ? 1 : 0));
+            kbd.open(ui.textInitial(), ui.textKind == 2 || ui.textKind == 5, ui.textKind == 3 ? 2 : (ui.textKind == 2 ? 1 : (ui.textKind == 5 ? 3 : 0)));
             mode = Mode::Kbd; dirty = true;
             continue;
         }

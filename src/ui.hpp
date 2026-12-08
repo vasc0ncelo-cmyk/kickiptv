@@ -24,7 +24,7 @@
 #endif
 
 enum class Input { Up, Down, Left, Right, PrevTab, NextTab, Confirm, Back, PageUp, PageDown, Extra, Fav };   // Fav = quadrado: favoritar (tela Kick)   // Extra = triangulo: buscar (lupa)
-enum class Screen { Home, Kick, List, Help, Detail, Donate };
+enum class Screen { Home, Kick, List, Help, Detail, Donate, Source };
 
 struct Renderer {
     virtual ~Renderer() {}
@@ -699,6 +699,9 @@ struct UI {
     std::string kickErr, kickCoverSig;                 // motivo da falha da lista | assinatura do ultimo pedido de miniaturas
     enum { kKCols = 5, kKRows = 2 };                   // grade de cartoes 5 x 2
     std::string m3uUrl;       // lista M3U atual
+    std::vector<std::string> m3uLists;   // listas IPTV guardadas (a escolhida e m3uUrl)
+    bool addingList = false;             // o teclado esta aberto para ADICIONAR uma lista (comeca vazio; vazio+OK nao remove nada)
+    int srcCur = 1, srcScroll = 0;       // tela Fontes: linha escolhida / primeira linha visivel
     std::string defaultUrl;   // lista padrao do app (defaultlist.hpp). Preenchida = a lista e fixa: nao da para adicionar outra, so atualizar
     bool reloadRequested = false;   // o botao ATUALIZAR foi apertado: a plataforma baixa a lista de novo (veja o laco principal)
     std::string timeText, dateText;   // relogio (a plataforma atualiza)
@@ -742,6 +745,31 @@ struct UI {
         kickHist = kickapi::splitSlugs(app.pf.loadSetting("kickhist"));
         m3uUrl = app.pf.loadSetting("m3u");
         if (!defaultUrl.empty()) m3uUrl = defaultUrl;       // lista fixa: ignora qualquer outra que tenha ficado guardada
+        m3uLists.clear();
+        { const std::string raw = app.pf.loadSetting("m3ulists"); size_t st = 0;      // uma URL por linha
+          while (st <= raw.size()) {
+              size_t e = raw.find('\n', st); if (e == std::string::npos) e = raw.size();
+              std::string u = raw.substr(st, e - st);
+              while (!u.empty() && (u.back() == '\r' || u.back() == ' ')) u.pop_back();
+              if (!u.empty() && std::find(m3uLists.begin(), m3uLists.end(), u) == m3uLists.end() && m3uLists.size() < kMaxLists) m3uLists.push_back(u);
+              st = e + 1;
+          } }
+        if (!m3uUrl.empty() && defaultUrl.empty()) addSavedList(m3uUrl, false);
+        app.srcMode = app.pf.loadSetting("srcmode");
+        if (app.srcMode != "iptv" && app.srcMode != "addons") app.srcMode.clear();
+    }
+    static constexpr size_t kMaxLists = 8;
+    void saveLists() { std::string s; for (auto &u : m3uLists) s += u + "\n"; app.pf.saveSetting("m3ulists", s); }
+    void addSavedList(const std::string &url, bool save = true) {
+        if (url.empty() || url.find_first_of("\r\n") != std::string::npos) return;
+        for (auto &u : m3uLists) if (u == url) return;
+        if (m3uLists.size() >= kMaxLists) m3uLists.erase(m3uLists.begin());
+        m3uLists.push_back(url);
+        if (save) saveLists();
+    }
+    void dropSavedList(const std::string &url) {
+        for (size_t i = 0; i < m3uLists.size(); i++) if (m3uLists[i] == url) { m3uLists.erase(m3uLists.begin() + i); break; }
+        saveLists();
     }
     bool listLocked() const { return !defaultUrl.empty(); }
     bool hasSavedList() const { return !m3uUrl.empty(); }
@@ -1227,7 +1255,18 @@ struct UI {
     // texto confirmado no teclado
     void onText(const std::string &raw) {
         int kind = textKind; textKind = 0;
-        if (kind == 2) { setM3U(raw); return; }
+        if (kind == 5) {                                       // link de addon Stremio
+            std::string t = raw; size_t a = t.find_first_not_of(" \t\r\n"), b = t.find_last_not_of(" \t\r\n");
+            t = a == std::string::npos ? "" : t.substr(a, b - a + 1);
+            if (t.empty()) return;
+            if (app.addonAdd(t) && app.srcMode == "iptv") app.say("Addon adicionado. Para usar, escolha a fonte Addons");
+            return;
+        }
+        if (kind == 2) {
+            const bool adding = addingList; addingList = false;
+            if (adding && raw.find_first_not_of(" \t\r\n") == std::string::npos) return;     // adicionar sem digitar nada: ignora
+            setM3U(raw); return;
+        }
         if (kind == 3) {
             size_t a = raw.find_first_not_of(" \t\r\n");
             size_t b = raw.find_last_not_of(" \t\r\n");
@@ -1266,7 +1305,7 @@ struct UI {
         app.say(std::to_string(searchHits.size()) + " resultado(s) para \"" + searchQ + "\"");
     }
     std::string textInitial() const {
-        if (textKind == 2) return m3uUrl;
+        if (textKind == 2) return addingList ? std::string() : m3uUrl;
         if (textKind == 3) return searchQ;
         return kickLast;
     }
@@ -1275,6 +1314,7 @@ struct UI {
         size_t a = url.find_first_not_of(" \t\r\n"), b = url.find_last_not_of(" \t\r\n");
         url = a == std::string::npos ? "" : url.substr(a, b - a + 1);
         if (url.empty()) {                       // campo vazio = remover a lista
+            if (!m3uUrl.empty()) dropSavedList(m3uUrl);
             m3uUrl.clear(); app.list = Playlist(); app.clearXtream(); app.pf.saveSetting("m3u", ""); app.pf.cacheClear();
             resetBrowse();
             app.say("Lista M3U removida");
@@ -1282,7 +1322,7 @@ struct UI {
         }
         if (url.compare(0, 7, "http://") != 0 && url.compare(0, 8, "https://") != 0) url = "http://" + url;
         if (app.loadM3U(url)) {
-            m3uUrl = url; app.pf.saveSetting("m3u", url);
+            m3uUrl = url; app.pf.saveSetting("m3u", url); addSavedList(url);
             resetBrowse();
         }
     }
@@ -1314,9 +1354,10 @@ struct UI {
 
     void handle(Input in) { handleImpl(in); }
     void handleImpl(Input in) {
-        if (in == Input::Fav) { if (screen == Screen::Kick) kickToggleFav(); return; }
+        if (in == Input::Fav) { if (screen == Screen::Kick) kickToggleFav(); else if (screen == Screen::Source) sourceRemove(); return; }
         if (screen == Screen::Detail) { handleDetail(in); return; }
         if (screen == Screen::Donate) { if (in == Input::Back || in == Input::Confirm) screen = Screen::Home; return; }
+        if (screen == Screen::Source) { handleSource(in); return; }
         if (in == Input::Extra) { startSearch(); return; }
         if (screen == Screen::Help) {
             if (in == Input::Back || in == Input::Confirm) { screen = Screen::Home; return; }
@@ -1389,7 +1430,7 @@ struct UI {
         else {
             const float age = (float)(animT - fadeAt), e = fxTrans() ? uiEaseOut(age / 0.34f) : 1.f;
             auto body = [&](Renderer &q) {
-                if (screen == Screen::Help) renderHelp(q); else if (screen == Screen::Donate) renderDonate(q);
+                if (screen == Screen::Help) renderHelp(q); else if (screen == Screen::Donate) renderDonate(q); else if (screen == Screen::Source) renderSource(q);
                 else if (screen == Screen::Detail) renderDetail(q); else renderList(q);
             };
             if (e < 1.f) { UiFx fx(r, (int)((1.f - e) * 56.f * (float)trDir), 0, e); body(fx); }     // desliza e aparece
@@ -1486,7 +1527,7 @@ private:
         case Input::Confirm:
             if (homeRow == 0) heroOpen();
             else if (homeRow == 1) openTab(tileTab(homeCol));
-            else if (homeRow == 2) { if (listLocked()) requestReload(); else requestM3U(); }
+            else if (homeRow == 2) { screen = Screen::Source; srcCur = 1; srcScroll = 0; addingList = false; }
             else if (homeCol3 == 1 && hasDonate()) screen = Screen::Donate;
             else { screen = Screen::Help; helpScroll = 0; }
             break;
@@ -1495,8 +1536,127 @@ private:
         if (homeRow != 3 || !hasDonate()) homeCol3 = 0;
     }
 
+    // ---------- Tela "Fontes": escolher entre Lista IPTV e Addons, trocar a lista IPTV e gerenciar os addons ----------
+    struct SrcRow { int kind; int idx; std::string a, b; };   // kind: 0 titulo | 1 fonte | 2 lista | 3 adicionar lista | 4 atualizar | 5 adicionar addon | 6 addon
+    bool useAddons() const { return app.srcMode == "addons" || (app.srcMode.empty() && app.addonMode); }
+    std::vector<SrcRow> srcRows() const {
+        std::vector<SrcRow> v;
+        v.push_back({0, 0, "FILMES E SÉRIES VÊM DE", ""});
+        v.push_back({1, 0, "Fonte", useAddons() ? "Addons Stremio" : "Lista IPTV"});
+        v.push_back({0, 0, "LISTAS IPTV", ""});
+        if (listLocked()) v.push_back({4, 0, "Lista do app (fixa)", "Atualizar"});
+        else {
+            for (size_t i = 0; i < m3uLists.size(); i++) v.push_back({2, (int)i, m3uLists[i], m3uLists[i] == m3uUrl ? "ativa" : ""});
+            v.push_back({3, 0, "+  Adicionar lista IPTV", ""});
+            if (!m3uUrl.empty()) v.push_back({4, 0, "Atualizar a lista ativa", ""});
+        }
+        v.push_back({0, 0, "ADDONS STREMIO", ""});
+        const auto infos = app.addonMgr.snapshot();
+        for (size_t i = 0; i < infos.size(); i++) {
+            const auto &a = infos[i];
+            std::string st = a.state == addons::Ready ? (a.hasCatalog ? std::to_string(a.catalogs.size()) + " catálogos" : (a.hasStream ? "links de vídeo" : "ok"))
+                           : a.state == addons::Failed ? "falhou" : "carregando...";
+            v.push_back({6, (int)i, a.name.empty() ? addons::hostOf(a.url) : a.name, st});
+        }
+        v.push_back({5, 0, "+  Adicionar addon", ""});
+        return v;
+    }
+    static constexpr int kSrcVisible = 10;
+    void srcMove(int d) {
+        auto rows = srcRows(); int n = (int)rows.size();
+        int i = std::max(0, std::min(n - 1, srcCur));
+        for (int k = 0; k < n; k++) { int j = i + d; if (j < 0 || j >= n) break; i = j; if (rows[j].kind != 0) { srcCur = j; break; } }
+        int top = srcCur; while (top > 0 && rows[top - 1].kind == 0) top--;      // o titulo da secao fica junto
+        if (top < srcScroll) srcScroll = top;
+        if (srcCur >= srcScroll + kSrcVisible) srcScroll = srcCur - kSrcVisible + 1;
+    }
+    void setSourceMode(bool addons) {
+        const bool wasAddons = app.addonMode;
+        app.srcMode = addons ? "addons" : "iptv"; app.pf.saveSetting("srcmode", app.srcMode);
+        app.addonResetSig();
+        resetBrowse();
+        if (addons) {
+            app.say("Fonte: Addons Stremio");
+            bool anyCat = false; for (auto &a : app.addonMgr.snapshot()) if (a.state == addons::Ready && a.hasCatalog) anyCat = true;
+            if (!anyCat) app.say("Fonte: Addons - nenhum addon com catálogo carregado ainda (adicione um abaixo)");
+        } else {
+            app.addonMode = false;
+            if (wasAddons) {
+                if (!m3uUrl.empty()) { requestReload(); app.say("Fonte: Lista IPTV - recarregando a lista..."); }
+                else { app.list = Playlist(); app.clearXtream(); app.say("Fonte: Lista IPTV - nenhuma lista adicionada"); }
+            } else app.say("Fonte: Lista IPTV");
+        }
+    }
+    void handleSource(Input in) {
+        if (textKind == 0) addingList = false;
+        auto rows = srcRows();
+        if (srcCur < 0 || srcCur >= (int)rows.size() || rows[srcCur].kind == 0) { srcCur = 1; }
+        switch (in) {
+        case Input::Back: screen = Screen::Home; return;
+        case Input::Up: srcMove(-1); return;
+        case Input::Down: srcMove(1); return;
+        case Input::PageUp: for (int i = 0; i < 5; i++) srcMove(-1); return;
+        case Input::PageDown: for (int i = 0; i < 5; i++) srcMove(1); return;
+        case Input::Left: case Input::Right: if (rows[srcCur].kind == 1) setSourceMode(!useAddons()); return;
+        case Input::Confirm: break;
+        default: return;
+        }
+        const SrcRow &r = rows[srcCur];
+        switch (r.kind) {
+        case 1: setSourceMode(!useAddons()); break;
+        case 2:
+            if (r.idx >= 0 && r.idx < (int)m3uLists.size()) {
+                m3uUrl = m3uLists[r.idx]; app.pf.saveSetting("m3u", m3uUrl);
+                requestReload(); app.say("Lista escolhida - carregando...");
+            }
+            break;
+        case 3: addingList = true; requestM3U(); break;
+        case 4: requestReload(); break;
+        case 5: textKind = 5; app.pf.requestText("Link do addon (manifest.json)"); break;
+        case 6: app.addonMgr.refresh((size_t)r.idx); app.say("Atualizando o addon..."); break;
+        default: break;
+        }
+    }
+    void sourceRemove() {                                          // □ numa lista ou addon: remove
+        auto rows = srcRows();
+        if (srcCur < 0 || srcCur >= (int)rows.size()) return;
+        const SrcRow &r = rows[srcCur];
+        if (r.kind == 2 && r.idx >= 0 && r.idx < (int)m3uLists.size()) {
+            const std::string u = m3uLists[r.idx];
+            if (u == m3uUrl) setM3U(""); else { dropSavedList(u); app.say("Lista removida"); }
+        } else if (r.kind == 6) {
+            app.addonMgr.remove((size_t)r.idx); app.addonResetSig(); app.say("Addon removido");
+        } else return;
+        auto n = srcRows(); if (srcCur >= (int)n.size()) srcCur = (int)n.size() - 1;
+        if (srcCur < 0 || n[srcCur].kind == 0) srcMove(-1);
+    }
+    void renderSource(Renderer &r) {
+        using namespace theme;
+        const int W = r.width();
+        uiKMark(r, 73, 146, 40, 41, GREEN);
+        uiHeavy(r, 130, 152, "FONTES", TEXT, 36);
+        uiText(r, 130, 196, "Escolha de onde vêm os filmes e séries e gerencie suas listas e addons.", MUTED, 20);
+        r.fillRect(73, 232, W - 146, 2, 0xFF1C1C1C);
+        auto rows = srcRows();
+        const int x = 73, w = W - 146, rh = 64, gap = 8;
+        int y = 256;
+        for (int i = srcScroll; i < (int)rows.size() && i < srcScroll + kSrcVisible + 1; i++) {
+            const SrcRow &s = rows[i];
+            if (s.kind == 0) { uiText(r, x + 6, y + 14, s.a, GREEN, 20, true); y += 44; continue; }
+            const bool sel = i == srcCur;
+            uiFrame(r, x, y, w, rh, 18, sel ? 4 : 2, sel ? GREEN : 0xFF2A2A2A, sel ? SEL : 0xFF0D0D0D);
+            const bool addRow = s.kind == 3 || s.kind == 5;
+            const int rightW = s.b.empty() ? 0 : r.textWidth(s.b, 22) + 40;
+            const std::string label = uiFit(r, s.a, 24, w - 80 - rightW);
+            uiText(r, x + 28, y + 17, label, addRow ? GREEN : TEXT, 24, s.kind == 1 || addRow);
+            if (!s.b.empty()) uiText(r, x + w - 28 - (rightW - 40), y + 19, s.b, (s.b == "ativa" || s.kind == 1) ? GREEN : SOFT, 22, s.kind == 1);
+            y += rh + gap;
+        }
+        if (useAddons() && !app.addonMode) uiText(r, x + 6, y + 6, "Aguardando um addon com catálogo (filmes/séries)...", MUTED, 20);
+    }
+
     std::string noListMsg() const { return listLocked() ? "A lista ainda não carregou" : "Nenhuma lista M3U adicionada"; }
-    std::string noListHint() const { return listLocked() ? "Volte ao início e aperte ATUALIZAR na lista" : "Volte ao início e use LISTA M3U para adicionar a sua"; }
+    std::string noListHint() const { return listLocked() ? "Volte ao início e abra FONTES para atualizar a lista" : "Volte ao início e abra FONTES para escolher ou adicionar a sua"; }
     std::string emptyMsg() const {
         const Category *c = curCat();
         return c && c->unloaded() ? "Aperte X para abrir a categoria" : "Nada por aqui ainda";
@@ -1983,13 +2143,14 @@ private:
         const int W = r.width(), cy = 1043;
         std::vector<std::pair<std::string, std::string>> hints;
         if (screen == Screen::Donate) hints = {{"O", "Voltar"}};
+        else if (screen == Screen::Source) hints = {{"X", "Selecionar"}, {"[]", "Remover"}, {"O", "Voltar"}};
         else if (screen == Screen::Home) hints = {{"D-pad", "Navegar"}, {"X", "Selecionar"}};
         else if (browsable(tab) && !inItems) hints = {{"L1/R1", "Abas"}, {"X", "Abrir"}, {"O", "Início"}};
         else if (browsable(tab)) hints = {{"X", "Selecionar"}, {"O", searching() ? "Limpar busca" : "Categorias"}};
         else if (screen == Screen::Kick) hints = kickInChips ? std::vector<std::pair<std::string, std::string>>{{"X", "Abrir"}, {"O", "Início"}} : std::vector<std::pair<std::string, std::string>>{{"X", "Assistir"}, {"[]", "Favoritar"}, {"O", "Início"}};
         else hints = {{"L1/R1", "Abas"}, {"X", "Selecionar"}, {"O", "Voltar"}};
         int hintsRight = W - 73;
-        if (screen != Screen::Donate && screen != Screen::Help) {         // botao da lupa (canto inferior direito): mesmo que apertar △ (ou clicar o touchpad)
+        if (screen != Screen::Donate && screen != Screen::Help && screen != Screen::Source) {         // botao da lupa (canto inferior direito): mesmo que apertar △ (ou clicar o touchpad)
             const bool on = searching();
             const int pw = on ? 250 : 214, ph = 48, px = W - 73 - pw, py = cy - ph / 2;
             r.roundRect(px, py, pw, ph, 24, on ? GREEN : KEY);
