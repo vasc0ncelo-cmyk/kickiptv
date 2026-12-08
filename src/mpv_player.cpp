@@ -439,6 +439,15 @@ static std::string logDecoderLocked(const char *tag) {
              propStr("video-params/w").c_str(), propStr("video-params/h").c_str(), propStr("estimated-vf-fps").c_str(),
              propStr("decoder-frame-drop-count").c_str());
     logBoth(b);
+    if (strcmp(tag, "carregado") == 0) {          // quais faixas o arquivo tem (diagnostico: so imagem de capa tocando, sem o video de verdade)
+        const int n = atoi(propStr("track-list/count").c_str());
+        for (int i = 0; i < n && i < 12; i++) {
+            const std::string k = "track-list/" + std::to_string(i) + "/";
+            snprintf(b, sizeof b, "[kick-faixa] #%d %s codec=%s %sx%s albumart=%s selecionada=%s", i, propStr((k + "type").c_str()).c_str(), propStr((k + "codec").c_str()).c_str(),
+                     propStr((k + "demux-w").c_str()).c_str(), propStr((k + "demux-h").c_str()).c_str(), propStr((k + "albumart").c_str()).c_str(), propStr((k + "selected").c_str()).c_str());
+            logBoth(b);
+        }
+    }
     return dec;
 }
 
