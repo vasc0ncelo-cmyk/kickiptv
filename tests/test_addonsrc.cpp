@@ -5,7 +5,7 @@
 
 static const char *kMan =
     "{\"id\":\"x.cine\",\"name\":\"Cine\",\"types\":[\"movie\",\"series\"],\"resources\":[\"catalog\",\"meta\",\"stream\"],"
-    "\"catalogs\":[{\"type\":\"movie\",\"id\":\"top\",\"name\":\"Popular\",\"extra\":[{\"name\":\"search\"},{\"name\":\"skip\"}]},"
+    "\"catalogs\":[{\"type\":\"movie\",\"id\":\"top\",\"name\":\"Popular\",\"extra\":[{\"name\":\"genre\",\"options\":[\"Action\",\"Comedy\"]},{\"name\":\"search\"},{\"name\":\"skip\"}]},"
     "{\"type\":\"series\",\"id\":\"top\",\"name\":\"Series Top\",\"extra\":[{\"name\":\"skip\"}]},"
     "{\"type\":\"movie\",\"id\":\"gen\",\"name\":\"Genero\",\"extra\":[{\"name\":\"genre\",\"isRequired\":true}]}]}";
 
@@ -23,6 +23,7 @@ int main() {
         int httpGetCapped(const std::string &url, std::string &b, size_t) override {
             auto has = [&](const char *x) { return url.find(x) != std::string::npos; };
             if (has("/manifest.json")) { b = kMan; return 200; }
+            if (has("/catalog/movie/top/genre=Action")) { b = cat(1, 50, "movie"); return 200; }
             if (has("/catalog/movie/top/skip=2")) { b = cat(2, 2, "movie"); return 200; }
             if (has("/catalog/movie/top")) { b = cat(2, 0, "movie"); return 200; }
             if (has("/catalog/series/top")) { b = cat(2, 10, "series"); return 200; }
@@ -41,9 +42,11 @@ int main() {
     app.addonsStart(0);
     for (int i = 0; i < 800 && !app.addonsPoll(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(5));
     assert(app.addonMode && app.lazyBrowse());
-    assert(app.list.movieCats.size() == 1 && app.list.seriesCats.size() == 1);      // o catalogo com genero obrigatorio fica de fora
+    assert(app.list.movieCats.size() == 3 && app.list.seriesCats.size() == 1);      // o catalogo com genero obrigatorio fica de fora
     assert(app.list.movieCats[0].unloaded());
 
+    // categorias por genero (nome em portugues; o genero vai no endereco em ingles)
+    assert(app.list.movieCats[1].name == "Ação" && app.list.movieCats[2].name == "Comédia");
     // filmes + paginacao
     assert(app.ensureCategory(Tab::Movies, 0));
     assert(app.list.movieCats[0].size() == 2 && app.list.movies.size() == 2);
@@ -52,6 +55,7 @@ int main() {
     assert(app.list.movieCats[0].size() == 4);
     assert(!app.addonMore(Tab::Movies, app.list.movieCats[0].id));                  // 2a pagina nao tem mais (/skip=4 -> 404)
 
+    assert(app.ensureCategory(Tab::Movies, 1) && app.list.movieCats[1].size() == 1 && app.list.movies.back().url == "stremio:movie/tt50");
     // detalhes do filme
     DetailMeta dm; assert(app.movieMeta(app.list.movies[0], dm));
     assert(dm.plot == "Sinopse" && dm.runtimeMin == 148);
