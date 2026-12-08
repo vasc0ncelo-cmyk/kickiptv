@@ -244,16 +244,18 @@ inline bool parseMeta(const std::string &body, bool truncated, const std::string
     return true;
 }
 
-// Nota de um link pelo texto (nome, titulo e endereco): resolucao maior ganha; camera/telesync perde.
+// Nota de um link pelo texto (nome, titulo e endereco). O PS4 decodifica em software: 1080p e o melhor equilibrio, 720p vem logo
+// atras, e 4K/2160p, HEVC/x265, remux e HDR ficam por ultimo (estouram a memoria e travam). Camera/telesync perdem sempre.
 inline int scoreStream(const std::string &text) {
     std::string t = lower(text);
     auto has = [&](const char *w) { return t.find(w) != std::string::npos; };
-    int sc = 0;
-    if (has("2160") || has("4k") || has("uhd")) sc = 40;
-    else if (has("1080")) sc = 30;
-    else if (has("720")) sc = 20;
-    else if (has("480")) sc = 10;
-    if (has("hdcam") || has("camrip") || has("telesync") || has("hdts") || has(" cam ") || has(".cam.") || has("[cam]")) sc -= 50;
+    int sc = 25;                                          // resolucao desconhecida: entre 720p e 480p
+    if (has("2160") || has("4k") || has("uhd")) sc = -30;
+    else if (has("1080")) sc = 40;
+    else if (has("720")) sc = 35;
+    else if (has("480")) sc = 20;
+    if (has("remux") || has("hevc") || has("x265") || has("h265") || has("hdr") || has("dolby vision") || has(".dv.")) sc -= 20;
+    if (has("hdcam") || has("camrip") || has("telesync") || has("hdts") || has(" cam ") || has(".cam.") || has("[cam]")) sc -= 90;
     return sc;
 }
 
