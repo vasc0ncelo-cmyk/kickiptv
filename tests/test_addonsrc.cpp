@@ -70,6 +70,10 @@ int main() {
     assert(urlIsVodMedia(o[0].url));
     assert(!app.addonResolve("stremio:series/tt10:1:2", o, err) && !err.empty());   // addon falhou
     assert(!app.addonResolve("http://x/y.mp4", o, err));
+    using addons::scoreStream;                                                       // PS4: 1080p/720p na frente, 4K e HEVC por ultimo
+    assert(scoreStream("Filme 1080p") > scoreStream("Filme 720p") && scoreStream("Filme 720p") > scoreStream("Filme 480p"));
+    assert(scoreStream("Filme 480p") > scoreStream("Filme 2160p 4K") && scoreStream("Filme 1080p") > scoreStream("Filme 1080p HEVC x265"));
+    assert(scoreStream("Filme 1080p cam rip") < scoreStream("Filme 2160p"));
     std::cout << "test_addonsrc OK\n";
     return 0;
 }
