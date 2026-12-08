@@ -658,10 +658,17 @@ struct UI {
     }
     // Coisas que chegam de threads (backdrop/sinopse/logo do banner): chamar de tempos em tempos no laco principal. true = mudou algo.
     bool asyncPoll() {
-        if (screen != Screen::Home) return false;
+        bool addonChg = false;
+        if (app.addonsPoll()) {                              // os addons carregaram/mudaram: Filmes e Series passam a vir deles
+            addonChg = true;
+            for (int i = 2; i <= 3; i++) { cursor[i] = scroll[i] = catCur[i] = catScroll[i] = 0; }
+            level = 0; inItems = false; searchQ.clear(); searchHits.clear(); curSeries.clear();
+            recSig.clear(); if (tab == Tab::Movies || tab == Tab::Series) { refreshRecents(); wantAutoOpen(); }
+        }
+        if (screen != Screen::Home) return addonChg;
         const int v = heroInfoVer_; const size_t n = hero.size();
         heroRebuild(); heroApplyInfo();
-        return v != heroInfoVer_ || n != hero.size();
+        return addonChg || v != heroInfoVer_ || n != hero.size();
     }
     float pulse() const { return fxBreath() ? 0.80f + 0.20f * uiSin((float)animT * 3.2f) : 0.90f; }   // brilho do foco (fixo; "respirando" so no nivel de efeitos 2)
     int pk(int base) const { return (int)(base * pulse()); }
@@ -1247,7 +1254,7 @@ struct UI {
         std::string m = "Busca \"" + searchQ + "\": ";
         for (int i = 0; i < 3; i++) m += std::string(i ? ", " : "") + nm[i] + " " + std::to_string(cnt[i]);
         if (cnt[0] + cnt[1] + cnt[2] > 0) m += "  (L1/R1 troca de aba)";
-        else if (app.xt.active) m += "  (so nas categorias ja abertas)";
+        else if (app.lazyBrowse()) m += "  (so nas categorias ja abertas)";
         app.say(m);
     }
     // L1/R1 durante uma busca: muda de aba (Filmes/Series/Canais) mantendo o texto buscado
@@ -1357,7 +1364,7 @@ struct UI {
     // Chamar uma vez por quadro (laco principal). true = carregou algo: redesenhar.
     bool autoOpenTick() {
         if (!autoWant) return false;
-        if (screen != Screen::List || inItems || searching() || !browsable(tab) || !app.xt.active) { autoWant = false; return false; }
+        if (screen != Screen::List || inItems || searching() || !browsable(tab) || !app.lazyBrowse()) { autoWant = false; return false; }
         if (++autoFrames < 18) return false;
         autoWant = false;
         const Category *c = curCat();
@@ -1396,7 +1403,7 @@ struct UI {
 private:
 
     bool autoWant = false; int autoFrames = 0;
-    void wantAutoOpen() { autoFrames = 0; autoWant = app.xt.active && browsable(tab) && curCat() && curCat()->unloaded(); }
+    void wantAutoOpen() { autoFrames = 0; autoWant = app.lazyBrowse() && browsable(tab) && curCat() && curCat()->unloaded(); }
     void openTab(Tab t) { tab = t; screen = t == Tab::Kick ? Screen::Kick : Screen::List; level = 0; inItems = false; searchQ.clear(); searchHits.clear(); if (t == Tab::Movies || t == Tab::Series) refreshRecents(); wantAutoOpen(); if (t == Tab::Kick) kickEnter(); }
     void resetBrowse() {
         for (int i = 0; i < 4; i++) cursor[i] = scroll[i] = catCur[i] = catScroll[i] = 0;
@@ -1414,6 +1421,10 @@ private:
     }
     void handleItems(Input in) {
         int t = (int)tab, n = itemCount();
+        if ((in == Input::Down || in == Input::PageDown) && app.addonMode && !searching() && (tab == Tab::Movies || (tab == Tab::Series && level == 0)) && n > 0 && cursor[t] + kCols >= n) {
+            const Category *cc = curCat();                  // fim da lista: busca a proxima pagina do catalogo do addon
+            if (cc && !cc->id.empty() && app.addonMore(tab, cc->id)) n = itemCount();
+        }
         if (gridMode()) {                                  // grade de posters: setas andam de 1 em 1 (esq/dir) e de linha em linha (cima/baixo)
             int cur = cursor[t];
             switch (in) {

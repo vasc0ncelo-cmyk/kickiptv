@@ -1,10 +1,11 @@
 #pragma once
-// Addons estilo Stremio - PARTE 2: consumir /catalog/... (com busca e paginacao) e /meta/... em SEGUNDO PLANO.
+// Addons estilo Stremio - PARTES 2 e 3: consumir /catalog/... (com busca e paginacao), /meta/... e /stream/... em SEGUNDO PLANO.
 //  - Montagem do endereco do protocolo Stremio: {base}/catalog/{tipo}/{id}[/{extra}].json e {base}/meta/{tipo}/{id}.json.
 //  - Uma thread so (prioridade baixa), uma consulta por vez; a tela pede e depois pergunta "ja chegou?" (nunca espera a rede).
 //  - Memoria: corpo da resposta com limite, no maximo 100 itens por pagina, 2000 episodios por meta e poucas respostas guardadas
 //    (as mais antigas saem). Resposta maior que o limite entra cortada (so o que veio inteiro), nunca estoura a RAM.
-//  - NAO faz stream, player nem progresso. Usa o manifest lido na Parte 1 (addons.hpp).
+//  - Stream (parte 3): so entram links http/https DIRETOS (campo "url"); torrent (infoHash), YouTube e links que exigem cabecalhos especiais ficam de fora.
+//  - NAO toca nada: so entrega a lista de links, ja em ordem de qualidade. Usa o manifest lido na Parte 1 (addons.hpp).
 // Independente de plataforma: a rede entra como funcao (testavel no PC).
 #include "addons.hpp"
 #include <deque>
@@ -19,6 +20,10 @@ static const size_t kMaxItems = 100;                   // itens guardados por pa
 static const size_t kMaxVideos = 2000;                 // episodios guardados por meta
 static const size_t kMaxCachedCatalogs = 8;            // paginas de catalogo na memoria
 static const size_t kMaxCachedMetas = 6;
+static const size_t kMaxStreamBody = 256 * 1024;       // resposta de /stream
+static const size_t kMaxStreams = 40;                  // links guardados por addon
+static const size_t kMaxStreamUrl = 2000;              // links de debrid com token passam de 500 caracteres
+static const size_t kMaxCachedStreams = 8;
 static const size_t kMaxQueue = 6;                     // pedidos esperando (o mais antigo sai quando chega um novo: vale o que a tela quer agora)
 static const int kRetryAfterMs = 3000;                 // pedir de novo algo que falhou: so depois disso
 
@@ -34,6 +39,10 @@ struct CatalogPage {
     bool truncated = false;  // a resposta passou do limite de memoria e veio cortada
 };
 
+struct StreamOpt {           // um link de video entregue por um addon
+    std::string url, name, title, addon;
+    int score = 0;           // maior = melhor (resolucao; versao de cinema/camera perde pontos)
+};
 struct Video {               // episodio (series)
     std::string id, title, released;
     int season = 0, episode = 0;
@@ -114,6 +123,29 @@ inline bool buildMetaUrl(const Info &a, const std::string &type, const std::stri
         if (!ok) { err = "este addon nao fornece meta para este id"; return false; }
     }
     url = base + "/meta/" + pctEncode(type) + "/" + pctEncode(id) + ".json" + query;
+    return true;
+}
+
+inline bool idHasPrefix(const std::vector<std::string> &prefixes, const std::string &id) {
+    if (prefixes.empty()) return true;
+    for (auto &p : prefixes) if (id.compare(0, p.size(), p) == 0) return true;
+    return false;
+}
+
+// Este addon atende stream deste tipo/id? (tipo: o do recurso stream, ou os tipos do addon; id: idPrefixes)
+inline bool streamServes(const Info &a, const std::string &type, const std::string &id) {
+    if (!a.hasStream) return false;
+    const std::vector<std::string> &ts = a.streamTypes.empty() ? a.types : a.streamTypes;
+    if (!ts.empty()) { bool ok = false; for (auto &t : ts) if (t == type) { ok = true; break; } if (!ok) return false; }
+    return idHasPrefix(a.streamPrefixes, id);
+}
+
+inline bool buildStreamUrl(const Info &a, const std::string &type, const std::string &id, std::string &url, std::string &err) {
+    if (!streamServes(a, type, id)) { err = "este addon nao fornece links para este titulo"; return false; }
+    std::string base, query;
+    if (!splitManifestUrl(a.url, base, query)) { err = "link do addon invalido"; return false; }
+    if (badToken(type, 32) || badToken(id, 200)) { err = "titulo invalido"; return false; }
+    url = base + "/stream/" + pctEncode(type) + "/" + pctEncode(id) + ".json" + query;
     return true;
 }
 
@@ -212,6 +244,52 @@ inline bool parseMeta(const std::string &body, bool truncated, const std::string
     return true;
 }
 
+// Nota de um link pelo texto (nome, titulo e endereco): resolucao maior ganha; camera/telesync perde.
+inline int scoreStream(const std::string &text) {
+    std::string t = lower(text);
+    auto has = [&](const char *w) { return t.find(w) != std::string::npos; };
+    int sc = 0;
+    if (has("2160") || has("4k") || has("uhd")) sc = 40;
+    else if (has("1080")) sc = 30;
+    else if (has("720")) sc = 20;
+    else if (has("480")) sc = 10;
+    if (has("hdcam") || has("camrip") || has("telesync") || has("hdts") || has(" cam ") || has(".cam.") || has("[cam]")) sc -= 50;
+    return sc;
+}
+
+// {"streams":[...]}: so links diretos http/https. 'skipped' (opcional) conta os que ficaram de fora por exigirem cabecalhos que o player nao envia.
+inline bool parseStreams(const std::string &body, bool truncated, const std::string &addonName, std::vector<StreamOpt> &out, std::string &err, int *skipped = nullptr) {
+    jsonp::Reader r{body.data(), body.data() + body.size()};
+    Json j;
+    bool ok = jsonp::parseValue(r, j);
+    const Json *ss = j.isObj() ? j.get("streams") : nullptr;
+    if (!ss || !ss->isArr()) { err = j.isObj() ? "a resposta nao tem 'streams'" : "a resposta nao e uma lista de links"; return false; }
+    if (!ok && !truncated) { err = "resposta incompleta (a conexao caiu)"; return false; }
+    size_t n = ss->arr.size();
+    if (!ok && n > 0) n--;
+    out.clear();
+    for (size_t i = 0; i < n && out.size() < kMaxStreams; i++) {
+        const Json &e = ss->arr[i];
+        if (!e.isObj()) continue;
+        const std::string url = e.str("url");
+        if (url.empty() || url.size() > kMaxStreamUrl) continue;                       // torrent (infoHash), YouTube, link externo: sem "url"
+        if (url.compare(0, 7, "http://") != 0 && url.compare(0, 8, "https://") != 0) continue;
+        bool bad = false;
+        for (unsigned char c : url) if (c <= 32 || c == 127) { bad = true; break; }
+        if (bad) continue;
+        if (const Json *bh = e.get("behaviorHints"); bh && bh->isObj())
+            if (const Json *ph = bh->get("proxyHeaders"); ph && ph->isObj())
+                if (const Json *rq = ph->get("request"); rq && rq->isObj() && !rq->obj.empty()) { if (skipped) (*skipped)++; continue; }
+        StreamOpt so;
+        so.url = url; so.addon = addonName;
+        so.name = clean(e.str("name"), 80);
+        so.title = clean(e.str("title"), 240); if (so.title.empty()) so.title = clean(e.str("description"), 240);
+        so.score = scoreStream(so.name + " " + so.title + " " + url);
+        out.push_back(std::move(so));
+    }
+    return true;
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // Servico: fila + respostas guardadas. Chame request*/stop so da thread principal; *Get/state/version de qualquer uma.
 
@@ -252,6 +330,16 @@ public:
         return true;
     }
 
+    // Pede os links de video de um titulo a UM addon (type "movie"/"series"; id "tt123" ou, para episodio, "tt123:1:2").
+    bool requestStream(const Info &a, const std::string &type, const std::string &id, std::string &key, std::string &err) {
+        std::string url;
+        if (!buildStreamUrl(a, type, id, url, err)) return false;
+        Entry e; e.kind = 2; e.url = url; e.defType = type; e.addonName = a.name.empty() ? hostOf(a.url) : a.name;
+        key = "s|" + url;
+        enqueue(key, std::move(e));
+        return true;
+    }
+
     // Estado do pedido: Pending (na fila) | Loading | Ready | Failed; -1 = desconhecido (nunca pedido ou ja saiu da memoria). Barato: nao copia dados.
     int state(const std::string &key) {
         std::lock_guard<std::mutex> l(sh_->m);
@@ -274,6 +362,15 @@ public:
         if (it == sh_->cache.end() || it->second.kind != 1) return -1;
         it->second.used = ++sh_->tick;
         if (it->second.state == Ready) out = it->second.meta;
+        else if (it->second.state == Failed) err = it->second.err;
+        return it->second.state;
+    }
+    int streamGet(const std::string &key, std::vector<StreamOpt> &out, std::string &err) {
+        std::lock_guard<std::mutex> l(sh_->m);
+        auto it = sh_->cache.find(key);
+        if (it == sh_->cache.end() || it->second.kind != 2) return -1;
+        it->second.used = ++sh_->tick;
+        if (it->second.state == Ready) out = it->second.streams;
         else if (it->second.state == Failed) err = it->second.err;
         return it->second.state;
     }
@@ -305,9 +402,9 @@ private:
     struct Entry {
         int kind = 0;                                       // 0 catalogo | 1 meta
         int state = Pending;
-        std::string url, defType, metaId, err;
+        std::string url, defType, metaId, err, addonName;
         int skip = 0; bool skipOk = false;
-        CatalogPage page; Meta meta;
+        CatalogPage page; Meta meta; std::vector<StreamOpt> streams;
         uint64_t used = 0;
         std::chrono::steady_clock::time_point failedAt;
     };
@@ -330,7 +427,7 @@ private:
 
     // Tira as respostas mais antigas (so as ja terminadas) quando passa do limite da sua especie.
     static void evictLocked(Shared &sh, int kind) {
-        const size_t cap = kind == 0 ? kMaxCachedCatalogs : kMaxCachedMetas;
+        const size_t cap = kind == 0 ? kMaxCachedCatalogs : kind == 1 ? kMaxCachedMetas : kMaxCachedStreams;
         for (;;) {
             size_t n = 0; auto oldest = sh.cache.end();
             for (auto it = sh.cache.begin(); it != sh.cache.end(); ++it) {
@@ -376,7 +473,7 @@ private:
             bgPrio();
             try {
                 for (;;) {
-                    std::string key, url, defType, metaId; int kind = 0, skip = 0; bool skipOk = false;
+                    std::string key, url, defType, metaId, addonName; int kind = 0, skip = 0; bool skipOk = false;
                     {
                         std::lock_guard<std::mutex> l(sh->m);
                         if (sh->stop.load() || sh->q.empty()) { sh->running = false; return; }
@@ -385,17 +482,17 @@ private:
                         if (it == sh->cache.end()) continue;
                         Entry &e = it->second;
                         e.state = Loading; sh->ver++;
-                        url = e.url; defType = e.defType; metaId = e.metaId; kind = e.kind; skip = e.skip; skipOk = e.skipOk;
+                        url = e.url; defType = e.defType; metaId = e.metaId; addonName = e.addonName; kind = e.kind; skip = e.skip; skipOk = e.skipOk;
                     }
-                    CatalogPage page; Meta meta; std::string err; bool ok = false; size_t nItems = 0;
-                    try { ok = run(fetch, sh, kind, url, defType, metaId, skip, skipOk, page, meta, err); } catch (...) { ok = false; err = "erro interno ao ler a resposta"; }
-                    nItems = page.items.size();                              // antes de entregar a pagina (o log vem depois)
+                    CatalogPage page; Meta meta; std::vector<StreamOpt> streams; std::string err; bool ok = false; size_t nItems = 0;
+                    try { ok = run(fetch, sh, kind, url, defType, metaId, addonName, skip, skipOk, page, meta, streams, err); } catch (...) { ok = false; err = "erro interno ao ler a resposta"; }
+                    nItems = kind == 0 ? page.items.size() : streams.size();   // antes de entregar o resultado (o log vem depois)
                     {
                         std::lock_guard<std::mutex> l(sh->m);
                         auto it = sh->cache.find(key);
                         if (it != sh->cache.end() && it->second.state == Loading) {
                             Entry &e = it->second;
-                            if (ok) { e.state = Ready; if (kind == 0) e.page = std::move(page); else e.meta = std::move(meta); e.err.clear(); }
+                            if (ok) { e.state = Ready; if (kind == 0) e.page = std::move(page); else if (kind == 1) e.meta = std::move(meta); else e.streams = std::move(streams); e.err.clear(); }
                             else { e.state = Failed; e.err = err; e.failedAt = std::chrono::steady_clock::now(); }
                             sh->ver++;
                         }
@@ -403,9 +500,9 @@ private:
                     if (logf) {
                         try {
                             std::string h = hostOf(url);
-                            if (ok) logf(kind == 0 ? "addon-catalogo-ok " + h + " itens=" + std::to_string(nItems) + " skip=" + std::to_string(skip)
-                                                   : "addon-meta-ok " + h);
-                            else logf(std::string(kind == 0 ? "addon-catalogo-falhou " : "addon-meta-falhou ") + h + " " + err);
+                            const char *tag = kind == 0 ? "catalogo" : kind == 1 ? "meta" : "stream";
+                            if (ok) logf(std::string("addon-") + tag + "-ok " + h + (kind == 1 ? std::string() : " itens=" + std::to_string(nItems)) + (kind == 0 ? " skip=" + std::to_string(skip) : std::string()));
+                            else logf(std::string("addon-") + tag + "-falhou " + h + " " + err);
                         } catch (...) {}
                     }
                     pause(sh, 150);                                         // respiro: a rede continua livre para capas e video
@@ -419,8 +516,8 @@ private:
 
     // Baixa (ate 2 tentativas se o servidor nao respondeu ou esta com problema) e le. Corpo acima do limite entra cortado.
     static bool run(const Fetch &fetch, const std::shared_ptr<Shared> &sh, int kind, const std::string &url, const std::string &defType,
-                    const std::string &metaId, int skip, bool skipOk, CatalogPage &page, Meta &meta, std::string &err) {
-        const size_t cap = kind == 0 ? kMaxCatalogBody : kMaxMetaBody;
+                    const std::string &metaId, const std::string &addonName, int skip, bool skipOk, CatalogPage &page, Meta &meta, std::vector<StreamOpt> &streams, std::string &err) {
+        const size_t cap = kind == 0 ? kMaxCatalogBody : kind == 1 ? kMaxMetaBody : kMaxStreamBody;
         std::string body;
         int st = 0;
         for (int a = 0; a < 2; a++) {
@@ -431,7 +528,7 @@ private:
             if (a == 0) pause(sh, 600);
             if (sh->stop.load()) { err = "cancelado"; return false; }
         }
-        if (!(st >= 200 && st < 300)) { err = st == 404 ? std::string(kind == 0 ? "catalogo" : "titulo") + " nao encontrado (HTTP 404)" : httpWhy(st); return false; }
+        if (!(st >= 200 && st < 300)) { err = st == 404 ? std::string(kind == 0 ? "catalogo" : kind == 1 ? "titulo" : "link") + " nao encontrado (HTTP 404)" : httpWhy(st); return false; }
         if (body.empty()) { err = "resposta vazia"; return false; }
         const bool truncated = body.size() > cap;
         if (kind == 0) {
@@ -441,6 +538,7 @@ private:
             page.more = skipOk && !page.items.empty();
             return true;
         }
+        if (kind == 2) return parseStreams(body, truncated, addonName, streams, err);
         return parseMeta(body, truncated, defType, metaId, meta, err);
     }
 };

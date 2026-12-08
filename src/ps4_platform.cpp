@@ -5356,6 +5356,21 @@ int main() {
                 return false;
             };
             trace("player-start");
+            if (urlIsStremioRef(url)) {          // titulo de addon Stremio: troca pelo link direto de video (tenta os melhores, um por vez)
+                std::vector<addons::StreamOpt> opts; std::string rerr;
+                const bool okRes = app.addonResolve(url, opts, rerr, [&]() -> bool {
+                    presentWait();
+                    return player.cancelCb && player.cancelCb();
+                });
+                if (okRes) {
+                    for (size_t oi = 0; oi < opts.size(); oi++) {
+                        trace(("player-addon-link " + std::to_string(oi + 1) + "/" + std::to_string(opts.size())).c_str());
+                        player.start(opts[oi].url, title);
+                        if (!player.failed || player.cancelled) break;
+                    }
+                } else if (rerr == "Cancelado") { player.cancelled = true; }
+                else { player.failed = true; player.log.push_back(rerr); }
+            } else
             player.start(url, title);
             player.quietWait = false; player.waitLabel.clear();   // so vale para esta abertura
             g_reconnectBg.clear(); g_reconnectBg.shrink_to_fit();

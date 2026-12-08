@@ -2,6 +2,7 @@
 // Utilitarios de URL (independentes de plataforma, testados no PC).
 #include <algorithm>
 #include <cctype>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -89,5 +90,24 @@ inline std::string vodContainerExt(const std::string &head, const std::string &u
 
 // Filme/serie (arquivo com inicio e fim; pausa e seek fazem sentido) x canal ao vivo (fluxo continuo, sem pausa/seek).
 // Canal: ".ts", ".m3u8" ou sem extensao fora de /movie/ e /series/.
-inline bool urlIsVodMedia(const std::string &url) { return urlIsVideoFile(url) || urlIsXtreamVod(url); }
+// Addons Stremio: filmes/episodios do catalogo tem um endereco interno "stremio:filme/ID" (o app descobre o link de video na hora de assistir).
+inline bool urlIsStremioRef(const std::string &url) { return url.compare(0, 8, "stremio:") == 0; }
+
+// Link direto de um addon (muitas vezes SEM extensao, ex.: .../download/abc123): vale como filme/serie, nunca como canal ao vivo.
+// O app registra aqui os links que resolveu; a lista e pequena (so os ultimos) e vale ate o app fechar.
+inline std::vector<std::string> &urlVodRegistry() { static std::vector<std::string> v; return v; }
+inline std::mutex &urlVodRegistryMutex() { static std::mutex m; return m; }
+inline void urlMarkVod(const std::string &url) {
+    std::lock_guard<std::mutex> l(urlVodRegistryMutex());
+    auto &v = urlVodRegistry();
+    for (auto &x : v) if (x == url) return;
+    v.push_back(url);
+    if (v.size() > 16) v.erase(v.begin());
+}
+inline bool urlIsMarkedVod(const std::string &url) {
+    std::lock_guard<std::mutex> l(urlVodRegistryMutex());
+    for (auto &x : urlVodRegistry()) if (x == url) return true;
+    return false;
+}
+inline bool urlIsVodMedia(const std::string &url) { return urlIsVideoFile(url) || urlIsXtreamVod(url) || urlIsStremioRef(url) || urlIsMarkedVod(url); }
 

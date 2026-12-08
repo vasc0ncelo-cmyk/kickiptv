@@ -45,8 +45,10 @@ struct Info {
     std::string id, name;                // do manifest
     std::vector<std::string> types;      // "movie", "series", "tv", ...
     std::vector<Catalog> catalogs;
-    bool hasCatalog = true, hasMeta = true;   // o manifest oferece esses recursos (sem lista de recursos: assume que sim)
+    bool hasCatalog = true, hasMeta = true, hasStream = true;   // o manifest oferece esses recursos (sem lista de recursos: assume que sim)
     std::vector<std::string> metaPrefixes;    // meta so vale para ids que comecam assim (vazio = qualquer id)
+    std::vector<std::string> streamPrefixes;  // idem para stream (ex.: "tt" = so filmes/series do IMDb)
+    std::vector<std::string> streamTypes;     // tipos que o recurso stream atende (vazio = os tipos do addon)
     int state = Pending;
     std::string error;                   // motivo, quando state == Failed
 };
@@ -76,6 +78,18 @@ inline std::string clean(const std::string &s, size_t maxLen) {
     while (a < b && o[a] == ' ') a++;
     while (b > a && o[b - 1] == ' ') b--;
     return o.substr(a, b - a);
+}
+
+// lista de textos curtos de um campo JSON (array de strings)
+inline std::vector<std::string> strListClean(const Json *j, size_t maxN, size_t maxLen) {
+    std::vector<std::string> v;
+    if (!j || !j->isArr()) return v;
+    for (const Json &e : j->arr) {
+        if (e.type != Json::Str || v.size() >= maxN) continue;
+        std::string s = clean(e.s, maxLen);
+        if (!s.empty()) v.push_back(s);
+    }
+    return v;
 }
 
 // "https://host/..." -> "host" (para o log: o link inteiro pode ter chave/token do usuario)
@@ -168,7 +182,7 @@ inline bool parseManifest(const std::string &body, Info &out, std::string &err) 
     out.id = id;
     out.name = name.empty() ? id : name;
     out.types.clear(); out.catalogs.clear();
-    out.hasCatalog = out.hasMeta = true; out.metaPrefixes.clear();
+    out.hasCatalog = out.hasMeta = out.hasStream = true; out.metaPrefixes.clear(); out.streamPrefixes.clear(); out.streamTypes.clear();
     if (const Json *t = j.get("types"); t && t->isArr())
         for (const Json &e : t->arr) {
             if (e.type != Json::Str || out.types.size() >= kMaxTypes) continue;
@@ -208,7 +222,7 @@ inline bool parseManifest(const std::string &body, Info &out, std::string &err) 
             }
     };
     if (const Json *rs = j.get("resources"); rs && rs->isArr()) {
-        out.hasCatalog = out.hasMeta = false;
+        out.hasCatalog = out.hasMeta = out.hasStream = false;
         std::vector<std::string> top; prefixes(j, top);
         for (const Json &e : rs->arr) {
             std::string nm = e.type == Json::Str ? e.s : (e.isObj() ? e.str("name") : std::string());
@@ -217,6 +231,10 @@ inline bool parseManifest(const std::string &body, Info &out, std::string &err) 
                 out.hasMeta = true;
                 if (e.isObj()) prefixes(e, out.metaPrefixes);
                 if (out.metaPrefixes.empty()) out.metaPrefixes = top;
+            } else if (nm == "stream") {
+                out.hasStream = true;
+                if (e.isObj()) { prefixes(e, out.streamPrefixes); out.streamTypes = strListClean(e.get("types"), 8, 32); }
+                if (out.streamPrefixes.empty()) out.streamPrefixes = top;
             }
         }
     }
@@ -308,6 +326,7 @@ public:
     }
 
     std::vector<Info> snapshot() { std::lock_guard<std::mutex> l(sh_->m); return sh_->list; }   // copia pequena (no maximo 16 addons)
+    bool find(const std::string &url, Info &out) { std::lock_guard<std::mutex> l(sh_->m); for (auto &i : sh_->list) if (i.url == url) { out = i; return true; } return false; }   // um addon pelo link do manifest (copia)
     bool get(size_t index, Info &out) { std::lock_guard<std::mutex> l(sh_->m); if (index >= sh_->list.size()) return false; out = sh_->list[index]; return true; }   // um addon (copia)
     size_t count() { std::lock_guard<std::mutex> l(sh_->m); return sh_->list.size(); }
     unsigned version() const { return sh_->ver.load(); }                                          // muda a cada alteracao: a tela so relê quando mudou
@@ -403,7 +422,7 @@ private:
                         std::lock_guard<std::mutex> l(sh->m);
                         for (auto &i : sh->list) {
                             if (i.url != url || i.state != Loading) continue;     // foi removido (ou mandado baixar de novo) enquanto baixava
-                            if (ok) { i.id = got.id; i.name = got.name; i.types = got.types; i.catalogs = got.catalogs; i.hasCatalog = got.hasCatalog; i.hasMeta = got.hasMeta; i.metaPrefixes = got.metaPrefixes; i.state = Ready; i.error.clear(); }
+                            if (ok) { i.id = got.id; i.name = got.name; i.types = got.types; i.catalogs = got.catalogs; i.hasCatalog = got.hasCatalog; i.hasMeta = got.hasMeta; i.hasStream = got.hasStream; i.metaPrefixes = got.metaPrefixes; i.streamPrefixes = got.streamPrefixes; i.streamTypes = got.streamTypes; i.state = Ready; i.error.clear(); }
                             else { i.state = Failed; i.error = err; }
                             sh->ver++;
                             break;

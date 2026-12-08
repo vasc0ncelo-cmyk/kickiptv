@@ -8,6 +8,7 @@
 #include "kickapi.hpp"
 #include "kickkey.hpp"
 #include "m3u.hpp"
+#include "urlutil.hpp"
 #include "xtload.hpp"
 #include "xtmeta.hpp"
 #include <algorithm>
@@ -18,6 +19,8 @@
 #include <mutex>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
+#include <map>
 #include <functional>
 #include <new>
 #include <cstdio>
@@ -114,6 +117,12 @@ struct App {
     bool prefetch = false;                                 // painel Xtream: baixa as categorias todas em segundo plano ao conectar
     kickapi::Client kickClient;                            // token da API oficial da Kick (em cache)
     addons::Manager addonMgr;                              // addons estilo Stremio (parte 1): links salvos + id/nome/tipos/catalogos em segundo plano
+    struct AddonCatRef { std::string addonUrl, type, id; bool skipOk = false, more = false; int nextSkip = 0; };
+    struct AddonSrc { std::string addonUrl, type, id; };       // de que addon veio um filme/serie
+    std::vector<AddonCatRef> addonCats_;                   // categorias dos addons (Category::id = posicao aqui)
+    std::unordered_map<std::string, AddonSrc> addonSrc_;   // "stremio:movie/ID" ou nome da serie -> de que addon veio
+    std::unordered_map<std::string, uint32_t> addonMovieIdx_;   // "stremio:movie/ID" -> posicao em list.movies (o mesmo filme em varios catalogos = 1 entrada)
+    std::string addonSig_; unsigned addonSeenVer_ = ~0u;
     addons::Service addonSvc;                              // addons estilo Stremio (parte 2): paginas de catalogo (busca/skip) e meta em segundo plano
     explicit App(Platform &p) : pf(p) { kickClient.setCredentials(kickClientId(), kickClientSecret()); }
     ~App() { stopPrefetch(0.3); stopHeroInfo(0.3); }
@@ -143,6 +152,316 @@ struct App {
         if (!addonSvc.requestCatalog(a, a.catalogs[catIdx], search, skip, key, err)) { say("Addon: " + err); return false; }
         return true;
     }
+
+    // =====================================================================================================================
+    // Addons Stremio como FONTE de Filmes e Series (sem lista M3U): cada catalogo do addon vira uma categoria, o meta traz sinopse e
+    // episodios, e o video vem do /stream dos addons. Os pedidos de rede rodam na thread do addonSvc; aqui a thread principal so espera
+    // (com limite de tempo, como no painel Xtream) e monta as listas. Filmes e episodios guardam um endereco interno "stremio:..." que o
+    // app troca pelo link de video na hora de assistir (addonResolve).
+    // =====================================================================================================================
+    bool addonMode = false;                                    // ha catalogos de addon: Filmes e Series vem deles
+    bool lazyBrowse() const { return xt.active || addonMode; }   // categorias que so abrem (baixam) quando escolhidas
+    static constexpr int kAddonWaitMs = 12000;                 // espera maxima por uma consulta (catalogo / meta)
+    static constexpr size_t kAddonMaxCatItems = 400;           // itens por categoria (paginas extras abrem ao chegar no fim da lista)
+
+    // Chamar sempre (ex.: a cada 0,25 s): quando os manifests mudam, refaz as categorias. true = as listas mudaram.
+    bool addonsPoll() {
+        const unsigned v = addonMgr.version();
+        if (v == addonSeenVer_) return false;
+        addonSeenVer_ = v;
+        return rebuildAddonLists();
+    }
+
+    bool rebuildAddonLists() {
+        std::vector<addons::Info> infos = addonMgr.snapshot();
+        std::vector<AddonCatRef> refs; std::vector<std::string> names;
+        size_t providers = 0;
+        for (auto &a : infos) {
+            if (a.state != addons::Ready || !a.hasCatalog) continue;
+            bool any = false;
+            for (auto &c : a.catalogs) if (addonCatalogUsable(c)) { any = true; break; }
+            if (any) providers++;
+        }
+        std::string sig;
+        for (auto &a : infos) {
+            if (a.state != addons::Ready || !a.hasCatalog) continue;
+            for (auto &c : a.catalogs) {
+                if (!addonCatalogUsable(c)) continue;
+                AddonCatRef r; r.addonUrl = a.url; r.type = c.type; r.id = c.id; r.skipOk = c.supports("skip");
+                refs.push_back(r);
+                names.push_back(c.name + (providers > 1 ? "  -  " + (a.name.empty() ? addons::hostOf(a.url) : a.name) : std::string()));
+                sig += a.url + "|" + c.type + "|" + c.id + "|" + names.back() + "\n";
+            }
+        }
+        if (refs.empty() || sig == addonSig_) return false;
+        addonSig_ = sig; addonMode = true; addonCats_ = refs;
+        std::vector<Entry>().swap(list.movies);                // canais (se houver lista M3U) ficam; filmes e series passam a vir dos addons
+        list.movieCats.clear(); list.seriesCats.clear(); list.seriesTree.clear(); list.seriesInfo.clear(); list.seriesEpisodes = 0;
+        addonSrc_.clear(); addonMovieIdx_.clear();
+        for (size_t i = 0; i < refs.size(); i++) {
+            Category c; c.name = names[i]; c.id = std::to_string(i); c.lazy = true; c.loaded = false;
+            (refs[i].type == "movie" ? list.movieCats : list.seriesCats).push_back(std::move(c));
+        }
+        list.xtream = true;                                    // categorias sob demanda (mesmo caminho do painel Xtream)
+        say("Addons: " + std::to_string(list.movieCats.size()) + " catalogos de filmes | " + std::to_string(list.seriesCats.size()) + " de series");
+        return true;
+    }
+    // catalogo que da para abrir sozinho: filme/serie, sem parametro obrigatorio alem de busca/paginacao... e que nao e so de busca
+    static bool addonCatalogUsable(const addons::Catalog &c) {
+        if (c.type != "movie" && c.type != "series") return false;
+        for (auto &e : c.extras) if (e.required) return false;
+        return true;
+    }
+
+    // Espera (com limite) o pedido terminar. A thread principal fica aqui, como no painel Xtream; a rede roda no addonSvc.
+    int addonWait(const std::string &key, const char *msg, int ms = kAddonWaitMs) {
+        auto t0 = std::chrono::steady_clock::now(); int tick = 0;
+        for (;;) {
+            int st = addonSvc.state(key);
+            if (st == addons::Ready || st == addons::Failed || st < 0) return st;
+            if (std::chrono::steady_clock::now() - t0 > std::chrono::milliseconds(ms)) return addons::Failed;
+            if (tick++ % 8 == 0) pf.busy(msg);
+            std::this_thread::sleep_for(std::chrono::milliseconds(40));
+        }
+    }
+
+    static std::string addonYear(const std::string &releaseInfo) {          // "2016" | "2016-2020" | "2016-" -> "2016"
+        if (releaseInfo.size() >= 4 && std::isdigit((unsigned char)releaseInfo[0]) && std::isdigit((unsigned char)releaseInfo[1]) && std::isdigit((unsigned char)releaseInfo[2]) && std::isdigit((unsigned char)releaseInfo[3])) return releaseInfo.substr(0, 4);
+        return "";
+    }
+    static std::string addonTitle(const addons::Item &it) {                  // o ano no nome vira o selo de ano da pagina de detalhes
+        std::string y = addonYear(it.releaseInfo);
+        if (y.empty() || it.name.find("(" + y + ")") != std::string::npos) return it.name;
+        return it.name + " (" + y + ")";
+    }
+    static int addonRate10(const std::string &imdb) { double r = atof(imdb.c_str()); return (r > 0 && r <= 10) ? (int)(r * 10 + 0.5) : 0; }
+
+    // Poe os itens de uma pagina nas listas. cat != nullptr: tambem entram na categoria (na ordem do addon). Retorna quantos itens novos entraram.
+    size_t addonAddItems(Tab t, const addons::Info &a, const std::vector<addons::Item> &items, Category *cat) {
+        size_t added = 0;
+        std::unordered_set<uint32_t> haveIdx; std::unordered_set<std::string> haveName;
+        if (cat) { for (uint32_t i : cat->items) haveIdx.insert(i); for (auto &n : cat->series) haveName.insert(n); }
+        for (const auto &it : items) {
+            if (it.id.empty()) continue;
+            if (t == Tab::Movies) {
+                const std::string ref = "stremio:movie/" + it.id;
+                uint32_t idx;
+                auto f = addonMovieIdx_.find(ref);
+                if (f != addonMovieIdx_.end()) idx = f->second;
+                else {
+                    Entry e; e.kind = Kind::Movie; e.name = addonTitle(it); e.url = ref; e.logo = it.poster; e.rate10 = addonRate10(it.imdbRating);
+                    list.movies.push_back(std::move(e));
+                    idx = (uint32_t)list.movies.size() - 1;
+                    addonMovieIdx_[ref] = idx; addonSrc_[ref] = AddonSrc{a.url, "movie", it.id};
+                }
+                if (cat && haveIdx.insert(idx).second) { cat->items.push_back(idx); added++; }
+            } else {
+                std::string name = addonTitle(it);
+                auto si = list.seriesInfo.find(name);
+                if (si != list.seriesInfo.end() && si->second.id != it.id) name += " [" + it.id + "]";       // duas series com o mesmo nome
+                if (list.seriesInfo.find(name) == list.seriesInfo.end()) {
+                    list.seriesInfo[name] = SeriesRef{it.id, it.poster, "", dm::trimA(it.description)};
+                    addonSrc_[name] = AddonSrc{a.url, "series", it.id};
+                }
+                if (cat && haveName.insert(name).second) { cat->series.push_back(name); added++; }
+            }
+        }
+        return added;
+    }
+
+    bool addonLoadPage(Tab t, Category &c, AddonCatRef &ref, int skip) {
+        addons::Info a;
+        if (!addonMgr.find(ref.addonUrl, a)) { say("Falha ao carregar: o addon nao esta mais na lista"); return false; }
+        const addons::Catalog *cat = nullptr;
+        for (auto &k : a.catalogs) if (k.type == ref.type && k.id == ref.id) { cat = &k; break; }
+        if (!cat) { say("Falha ao carregar: o catalogo nao existe mais no addon"); return false; }
+        std::string key, err;
+        if (!addonSvc.requestCatalog(a, *cat, "", skip, key, err)) { say("Falha ao carregar: " + err); return false; }
+        const std::string msg = "Carregando \"" + c.name + "\"...";
+        int st = addonWait(key, msg.c_str());
+        addons::CatalogPage pg;
+        if (st != addons::Ready || addonSvc.catalogGet(key, pg, err) != addons::Ready) {
+            if (st == addons::Failed && err.empty()) addonSvc.catalogGet(key, pg, err);
+            say("Falha ao carregar \"" + c.name + "\": " + (err.empty() ? std::string("o addon nao respondeu") : err));
+            return false;
+        }
+        addonAddItems(t, a, pg.items, &c);
+        ref.nextSkip = pg.nextSkip; ref.more = pg.more;
+        return true;
+    }
+
+    bool ensureAddonCategory(Tab t, int idx) {
+        std::vector<Category> &cv = t == Tab::Movies ? list.movieCats : list.seriesCats;
+        if (idx < 0 || idx >= (int)cv.size()) return false;
+        Category &c = cv[idx];
+        if (!c.unloaded()) return true;
+        const size_t ri = (size_t)atoi(c.id.c_str());
+        if (c.id.empty() || ri >= addonCats_.size()) return false;
+        say("Carregando \"" + c.name + "\"...");
+        pf.busy("Carregando \"" + c.name + "\"...");
+        c.items.clear(); c.series.clear();
+        addonCats_[ri].more = false; addonCats_[ri].nextSkip = 0;
+        if (!addonLoadPage(t, c, addonCats_[ri], 0)) return false;
+        c.loaded = true;
+        say(c.name + ": " + std::to_string(c.size()) + " itens");
+        return true;
+    }
+    // Chegou ao fim da lista: abre a proxima pagina do catalogo (paginacao do Stremio). true = entraram itens novos.
+    bool addonMore(Tab t, const std::string &catId) {
+        if (!addonMode || (t != Tab::Movies && t != Tab::Series) || catId.empty()) return false;
+        std::vector<Category> &cv = t == Tab::Movies ? list.movieCats : list.seriesCats;
+        const size_t ri = (size_t)atoi(catId.c_str());
+        if (ri >= addonCats_.size()) return false;
+        for (auto &c : cv) {
+            if (c.id != catId) continue;
+            AddonCatRef &ref = addonCats_[ri];
+            if (!c.loaded || !ref.more || c.size() >= kAddonMaxCatItems) return false;
+            const size_t before = c.size();
+            addonLoadPage(t, c, ref, ref.nextSkip);
+            return c.size() > before;
+        }
+        return false;
+    }
+
+    // Busca estilo Stremio: pergunta aos catalogos com busca (type movie/series) e poe os resultados nas listas (fora das categorias): a busca do app acha por nome.
+    void addonSearch(const std::string &q) {
+        if (!addonMode || q.empty()) return;
+        std::vector<addons::Info> infos = addonMgr.snapshot();
+        struct Job { std::string key; addons::Info a; Tab t; };
+        std::vector<Job> jobs;
+        for (auto &a : infos) {
+            if (a.state != addons::Ready || !a.hasCatalog) continue;
+            for (auto &c : a.catalogs) {
+                if (c.type != "movie" && c.type != "series") continue;
+                if (!c.supports("search")) continue;
+                bool otherRequired = false;
+                for (auto &e : c.extras) if (e.required && e.name != "search") otherRequired = true;
+                if (otherRequired || jobs.size() >= 5) continue;
+                std::string key, err;
+                if (addonSvc.requestCatalog(a, c, q, 0, key, err)) jobs.push_back({key, a, c.type == "movie" ? Tab::Movies : Tab::Series});
+            }
+        }
+        for (auto &j : jobs) {
+            if (addonWait(j.key, "Buscando nos addons...", 10000) != addons::Ready) continue;
+            addons::CatalogPage pg; std::string err;
+            if (addonSvc.catalogGet(j.key, pg, err) == addons::Ready) addonAddItems(j.t, j.a, pg.items, nullptr);
+        }
+    }
+
+    // ---- detalhes (meta)
+    static int addonRuntimeMin(const std::string &rt) {              // "148 min" | "2h 28min" | "1h" -> minutos
+        int h = 0, m = 0; size_t i = 0;
+        while (i < rt.size()) {
+            if (!std::isdigit((unsigned char)rt[i])) { i++; continue; }
+            int n = 0; while (i < rt.size() && std::isdigit((unsigned char)rt[i])) n = n * 10 + (rt[i++] - '0');
+            while (i < rt.size() && rt[i] == ' ') i++;
+            if (i < rt.size() && (rt[i] == 'h' || rt[i] == 'H')) h = n; else m = n;
+        }
+        return h * 60 + m;
+    }
+    static void addonFillMeta(const addons::Meta &m, DetailMeta &d) {
+        d.plot = dm::trimA(m.description); d.backdrop = m.background; d.rating = m.imdbRating;
+        d.runtimeMin = addonRuntimeMin(m.runtime); d.genres = m.genres;
+        d.year = addonYear(m.releaseInfo);
+    }
+    bool addonFetchMeta(const std::string &addonUrl, const std::string &type, const std::string &id, addons::Meta &out) {
+        addons::Info a;
+        if (!addonMgr.find(addonUrl, a)) return false;
+        std::string key, err;
+        if (!addonSvc.requestMeta(a, type, id, key, err)) return false;
+        if (addonWait(key, "Carregando detalhes...", 9000) != addons::Ready) return false;
+        return addonSvc.metaGet(key, out, err) == addons::Ready;
+    }
+    bool addonMovieMeta(const std::string &ref, DetailMeta &m) {
+        const std::string key = "am:" + ref;
+        auto c = metaCache.find(key);
+        if (c == metaCache.end()) {
+            auto src = addonSrc_.find(ref);
+            if (src == addonSrc_.end()) return false;
+            pf.busy("Carregando detalhes...");
+            addons::Meta am; DetailMeta d;
+            if (!addonFetchMeta(src->second.addonUrl, "movie", src->second.id, am)) return false;
+            addonFillMeta(am, d);
+            c = metaCache.emplace(key, d).first;
+        }
+        applyMeta(c->second, m);
+        return true;
+    }
+    // Episodios de uma serie de addon (meta -> videos). true = tem episodios na arvore.
+    bool ensureAddonSeries(const std::string &name) {
+        auto it = list.seriesTree.find(name);
+        if (it != list.seriesTree.end() && !it->second.empty()) return true;
+        auto src = addonSrc_.find(name); auto ri = list.seriesInfo.find(name);
+        if (src == addonSrc_.end() || ri == list.seriesInfo.end()) { say("Serie sem identificacao no addon"); return false; }
+        say("Carregando episodios...");
+        pf.busy("Carregando episodios...");
+        addons::Meta am;
+        if (!addonFetchMeta(src->second.addonUrl, "series", src->second.id, am)) { say("Falha ao carregar os episodios (o addon nao respondeu)"); return false; }
+        std::string cover = !am.poster.empty() ? am.poster : ri->second.cover;
+        if (ri->second.cover.empty()) ri->second.cover = cover;
+        { DetailMeta d; addonFillMeta(am, d); metaCache["as:" + name] = d; if (!am.background.empty()) ri->second.backdrop = am.background; }
+        std::map<int, std::vector<Entry>> seasons;
+        for (const auto &v : am.videos) {
+            if (v.id.empty()) continue;
+            Entry e; e.kind = Kind::Series; e.season = v.season; e.episode = v.episode > 0 ? v.episode : 0;
+            e.name = v.title.empty() ? "Episodio " + std::to_string(e.episode) : v.title;
+            e.url = "stremio:series/" + v.id; e.logo = cover;
+            seasons[v.season].push_back(std::move(e));
+        }
+        if (seasons.size() > 1) seasons.erase(0);                  // temporada 0 = extras/especiais: so fica se for a unica
+        if (seasons.empty()) { say("A serie \"" + name + "\" esta sem episodios no addon"); return false; }
+        size_t n = 0; for (auto &kv : seasons) n += kv.second.size();
+        list.seriesEpisodes += n;
+        list.seriesTree[name] = std::move(seasons);
+        return true;
+    }
+
+    // ---- video: troca "stremio:filme/ID" (ou "stremio:series/ID:T:E") pelos links diretos dos addons de stream, do melhor ao pior.
+    // tick (opcional): chamado enquanto espera (desenhar o "aguarde" e ler o cancelar); true = o usuario cancelou.
+    bool addonResolve(const std::string &ref, std::vector<addons::StreamOpt> &out, std::string &err, const std::function<bool()> &tick = nullptr) {
+        out.clear();
+        const size_t sl = ref.find('/');
+        if (!urlIsStremioRef(ref) || sl == std::string::npos || sl <= 8) { err = "endereco do titulo invalido"; return false; }
+        const std::string type = ref.substr(8, sl - 8), id = ref.substr(sl + 1);
+        std::vector<std::string> keys;
+        std::string firstErr;
+        for (auto &a : addonMgr.snapshot()) {
+            if (a.state != addons::Ready || keys.size() >= 5) continue;
+            std::string k, e;
+            if (addons::streamServes(a, type, id)) { if (addonSvc.requestStream(a, type, id, k, e)) keys.push_back(k); }
+        }
+        if (keys.empty()) { err = "Nenhum addon de stream instalado para este titulo"; return false; }
+        const auto t0 = std::chrono::steady_clock::now();
+        std::chrono::steady_clock::time_point firstOk{}; bool haveFirst = false;
+        std::vector<addons::StreamOpt> got;
+        unsigned seen = ~0u;
+        for (;;) {
+            const unsigned v = addonSvc.version();
+            if (tick && tick()) { err = "Cancelado"; return false; }
+            if (v != seen) {
+                seen = v; got.clear();
+                for (auto &k : keys) { std::vector<addons::StreamOpt> s; std::string e; if (addonSvc.streamGet(k, s, e) == addons::Ready) for (auto &x : s) got.push_back(std::move(x)); }
+                if (!got.empty() && !haveFirst) { haveFirst = true; firstOk = std::chrono::steady_clock::now(); }
+            }
+            int pending = 0;
+            for (auto &k : keys) { int st = addonSvc.state(k); if (st == addons::Pending || st == addons::Loading) pending++; }
+            const auto now = std::chrono::steady_clock::now();
+            if (pending == 0) break;
+            if (haveFirst && now - firstOk > std::chrono::milliseconds(2500)) break;       // ja tem link: so da um tempinho para os outros addons
+            if (now - t0 > std::chrono::milliseconds(25000)) break;
+            if (!tick) pf.busy("Buscando links de video...");
+            std::this_thread::sleep_for(std::chrono::milliseconds(60));
+        }
+        if (got.empty()) {                                                                  // pode ter chegado no ultimo instante
+            for (auto &k : keys) { std::vector<addons::StreamOpt> s; std::string e; int st = addonSvc.streamGet(k, s, e); if (st == addons::Ready) for (auto &x : s) got.push_back(std::move(x)); else if (st == addons::Failed && firstErr.empty()) firstErr = e; }
+        }
+        if (got.empty()) { err = firstErr.empty() ? "Nenhum link direto (HTTP) encontrado nos addons" : "Nenhum link: " + firstErr; return false; }
+        std::stable_sort(got.begin(), got.end(), [](const addons::StreamOpt &x, const addons::StreamOpt &y) { return x.score > y.score; });
+        std::unordered_set<std::string> seenUrl;
+        for (auto &x : got) { if (out.size() >= 6) break; if (seenUrl.insert(x.url).second) { urlMarkVod(x.url); out.push_back(x); } }
+        return true;
+    }
+
     bool addonMeta(size_t addonIdx, const std::string &type, const std::string &id, std::string &key) {
         addons::Info a;
         if (!addonMgr.get(addonIdx, a) || a.state != addons::Ready) { say("Addon: o manifest ainda nao foi lido"); return false; }
@@ -270,6 +589,7 @@ struct App {
 
     // Baixa os itens da categoria (se ainda nao baixou). true = categoria pronta.
     bool ensureCategory(Tab t, int idx) {
+        if (addonMode && (t == Tab::Movies || t == Tab::Series)) return ensureAddonCategory(t, idx);
         if (!xt.active || t == Tab::Kick) return true;
         std::vector<Category> &cv = t == Tab::Channels ? list.channelCats : t == Tab::Movies ? list.movieCats : list.seriesCats;
         if (idx < 0 || idx >= (int)cv.size()) return false;
@@ -459,6 +779,7 @@ struct App {
 
     // Episodios de uma serie do painel (get_series_info). true = tem episodios na arvore.
     bool ensureSeries(const std::string &name) {
+        if (addonMode && addonSrc_.count(name)) return ensureAddonSeries(name);
         if (!xt.active) return true;
         auto it = list.seriesTree.find(name);
         if (it != list.seriesTree.end() && !it->second.empty()) return true;
@@ -515,6 +836,7 @@ struct App {
     const XtreamAcct &metaAccount() const { return xt.active ? xt.acct : metaAcct; }
 
     bool movieMeta(const Entry &e, DetailMeta &m) {
+        if (addonMode && urlIsStremioRef(e.url)) return addonMovieMeta(e.url, m);
         std::string id = xtMovieIdFromUrl(e.url);
         const XtreamAcct &a = metaAccount();
         if (id.empty() || !a.valid()) return false;
@@ -533,6 +855,12 @@ struct App {
     }
     // Series (so painel Xtream): os dados vieram junto com os episodios (ensureSeries).
     bool seriesMeta(const std::string &name, DetailMeta &m) {
+        if (addonMode && addonSrc_.count(name)) {
+            auto c = metaCache.find("as:" + name);
+            if (c == metaCache.end()) return false;
+            applyMeta(c->second, m);
+            return true;
+        }
         auto ri = list.seriesInfo.find(name);
         if (ri == list.seriesInfo.end()) return false;
         auto c = metaCache.find("s:" + ri->second.id);
