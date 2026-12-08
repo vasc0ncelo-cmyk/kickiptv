@@ -50,10 +50,19 @@ int main() {
     { Rec r; ui.render(r); assert(ui.hero.empty() && !ui.listLocked()); }       // o texto do Inicio e proporcional (sem drawText): checa o estado
     // --- Lista M3U: pede o teclado, baixa e guarda ---
     ui.handle(Input::Down); assert(ui.homeRow == 2);
-    ui.handle(Input::Confirm); assert(f.asked == "Endereço da lista M3U" && ui.textKind == 2);
+    ui.handle(Input::Confirm); assert(ui.screen == Screen::Source);                      // o botao abre a tela Fontes
+    { Rec r; ui.render(r); }                                                             // desenha sem quebrar
+    ui.handle(Input::Down); ui.handle(Input::Confirm);                                   // "+ Adicionar lista IPTV"
+    assert(f.asked == "Endereço da lista M3U" && ui.textKind == 2 && ui.addingList && ui.textInitial().empty());
     ui.onText("servidor.com/lista.m3u");
     assert(f.lastUrl == "http://servidor.com/lista.m3u" && f.store["m3u"] == "http://servidor.com/lista.m3u");
+    assert(f.store["m3ulists"] == "http://servidor.com/lista.m3u\n" && ui.m3uLists.size() == 1);
     assert(a.list.channels.size() == 1 && a.list.movies.size() == 1);
+    ui.handle(Input::Up); ui.handle(Input::Up);                                          // de volta a "Fonte"
+    ui.handle(Input::Right); assert(a.srcMode == "addons" && f.store["srcmode"] == "addons");   // alterna a fonte (sem addons: nada some)
+    ui.handle(Input::Left); assert(a.srcMode == "iptv" && !a.addonMode);
+    { Rec r; ui.render(r); }
+    ui.handle(Input::Back); assert(ui.screen == Screen::Home);
     // reabrir o app: carrega a lista guardada
     { Fake f2; f2.store = f.store; App a2(f2); UI u2(a2); u2.loadSaved(); assert(u2.hasSavedList()); u2.loadSavedList(); assert(a2.list.channels.size() == 1); }
     // --- Canais ---
@@ -143,8 +152,10 @@ int main() {
         ui.handle(Input::Back); assert(ui.screen == Screen::Home);
     }
     // --- Remover lista: campo vazio ---
-    ui.handle(Input::Back); ui.homeRow = 2; ui.handle(Input::Confirm); ui.onText("");
-    assert(a.list.channels.empty() && f.store["m3u"].empty());
+    ui.handle(Input::Back); ui.homeRow = 2; ui.handle(Input::Confirm); assert(ui.screen == Screen::Source);
+    ui.handle(Input::Down); ui.handle(Input::Fav);                                       // □ na lista ativa remove
+    assert(a.list.channels.empty() && f.store["m3u"].empty() && ui.m3uLists.empty() && f.store["m3ulists"].empty());
+    ui.handle(Input::Back);
     // --- Lista FIXA (padrao do app): sem "adicionar lista", so o botao ATUALIZAR ---
     {
         Fake fl; fl.store["m3u"] = "http://outra-lista.com/x.m3u";            // lista que uma versao antiga deixou guardada
@@ -154,7 +165,8 @@ int main() {
         assert(ul.listLocked() && ul.hasSavedList() && ul.m3uUrl == "http://painel.com/lista.m3u?x=1");     // vale a padrao, nao a guardada
         { Rec r; ul.render(r); assert(ul.listLocked()); }
         ul.handle(Input::Down); assert(ul.homeRow == 2);
-        ul.handle(Input::Confirm);
+        ul.handle(Input::Confirm); assert(ul.screen == Screen::Source);
+        ul.handle(Input::Down); ul.handle(Input::Confirm);                                               // "Lista do app (fixa)": atualizar
         assert(fl.asked.empty() && ul.textKind == 0 && ul.reloadRequested);                              // NAO abre teclado: ninguem digita outra lista
         // a plataforma atende o pedido (mesmo caminho do download manual): baixa a lista de novo
         ul.reloadRequested = false; ul.textKind = 2; ul.onText(ul.m3uUrl);
@@ -167,8 +179,8 @@ int main() {
           u3.screen = Screen::List; u3.tab = Tab::Movies; Rec r; u3.render(r);
           assert(r.has("A lista ainda não carregou")); }
         // sem nenhuma lista configurada: nao pede atualizacao
-        { Fake f4; App a4(f4); UI u4(a4); u4.defaultUrl = ""; u4.homeRow = 2; u4.handle(Input::Confirm); assert(!u4.reloadRequested && u4.textKind == 2); }   // (so builds de teste, sem lista padrao)
-        { Fake f5; App a5(f5); UI u5(a5); u5.defaultUrl = "x"; u5.m3uUrl.clear(); u5.homeRow = 2; u5.handle(Input::Confirm); assert(!u5.reloadRequested && a5.lastStatus.find("Nenhuma lista") == 0); }
+        { Fake f4; App a4(f4); UI u4(a4); u4.defaultUrl = ""; u4.homeRow = 2; u4.handle(Input::Confirm); u4.handle(Input::Down); u4.handle(Input::Confirm); assert(!u4.reloadRequested && u4.textKind == 2 && u4.screen == Screen::Source); }   // (so builds de teste, sem lista padrao)
+        { Fake f5; App a5(f5); UI u5(a5); u5.defaultUrl = "x"; u5.m3uUrl.clear(); u5.homeRow = 2; u5.handle(Input::Confirm); u5.handle(Input::Down); u5.handle(Input::Confirm); assert(!u5.reloadRequested && a5.lastStatus.find("Nenhuma lista") == 0); }
     }
     // --- a lista padrao do app existe e e um endereco http(s) ---
     { std::string u = defaultListUrl(); assert(u.compare(0, 7, "http://") == 0 || u.compare(0, 8, "https://") == 0); }
