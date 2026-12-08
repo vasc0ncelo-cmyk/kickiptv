@@ -94,6 +94,9 @@ struct Platform {
     virtual int lastHttpStatus() { return 0; }                                       // status HTTP da ultima consulta (0 = sem resposta)
     virtual std::string loadSetting(const std::string &) { return ""; }              // dados guardados (ex.: "m3u", "kick")
     virtual void saveSetting(const std::string &, const std::string &) {}
+    // Arquivo maior que uma configuracao (ex.: copia dos manifests dos addons): gravacao atomica (arquivo temporario + renomear).
+    virtual std::string loadBlob(const std::string & /*name*/, size_t /*maxBytes*/) { return ""; }
+    virtual void saveBlob(const std::string & /*name*/, const std::string & /*data*/) {}
     // Copia local da lista M3U (para nao baixar tudo a cada abertura do app).
     // cacheLoad: entrega em pedacos a copia salva DESTA url; false = nao existe / url diferente / cancelado / erro.
     virtual bool cacheLoad(const std::string & /*url*/, const std::function<bool(const char *, size_t)> & /*sink*/) { return false; }
@@ -121,6 +124,7 @@ struct App {
     struct AddonSrc { std::string addonUrl, type, id; };       // de que addon veio um filme/serie
     std::vector<AddonCatRef> addonCats_;                   // categorias dos addons (Category::id = posicao aqui)
     std::unordered_map<std::string, AddonSrc> addonSrc_;   // "stremio:movie/ID" ou nome da serie -> de que addon veio
+    std::unordered_map<std::string, uint32_t> addonChanIdx_;      // "stremio:tv/ID" -> posicao em list.channels (canais vindos de addons)
     std::unordered_map<std::string, uint32_t> addonMovieIdx_;   // "stremio:movie/ID" -> posicao em list.movies (o mesmo filme em varios catalogos = 1 entrada)
     std::string addonSig_; unsigned addonSeenVer_ = ~0u;
     addons::Service addonSvc;                              // addons estilo Stremio (parte 2): paginas de catalogo (busca/skip) e meta em segundo plano
@@ -140,6 +144,8 @@ struct App {
                        [plat](const std::string &v) { plat->saveSetting("addons", v); },
                        fetch);
         addonSvc.setFetch(fetch);
+        addonMgr.setCacheIo([plat] { return plat->loadBlob("addoncache", addons::kMaxCache + 1024); },     // abre JA com as categorias (copia dos manifests)
+                            [plat](const std::string &v) { plat->saveBlob("addoncache", v); });
         addonMgr.start(delayMs);
     }
     // Parte 2: pede uma pagina do catalogo 'catIdx' do addon 'addonIdx' (search vazio = sem busca; skip 0 = primeira pagina) ou o meta de um titulo.
@@ -197,6 +203,7 @@ struct App {
             if (a.state != addons::Ready || !a.hasCatalog) continue;
             const addons::Catalog *genreCat[2] = {nullptr, nullptr};          // por tipo: o 1o catalogo que lista generos vira uma categoria por genero
             for (auto &c : a.catalogs) {
+                if (c.type == "tv") { if (addonCatalogUsable(c)) push(a, c, "", c.name); continue; }      // canais ao vivo do addon: viram categorias da aba Canais
                 if (c.type != "movie" && c.type != "series") continue;
                 const addons::Extra *g = c.extra("genre");
                 const int ti = c.type == "movie" ? 0 : 1;
@@ -210,6 +217,7 @@ struct App {
         }
         if (refs.empty()) {                                    // nenhum catalogo (addon removido/offline): sai do modo addons
             if (!addonMode) return false;
+            purgeAddonChannels();
             addonMode = false; addonSig_.clear(); addonCats_.clear(); addonSrc_.clear(); addonMovieIdx_.clear();
             std::vector<Entry>().swap(list.movies); list.movieCats.clear(); list.seriesCats.clear(); list.seriesTree.clear(); list.seriesInfo.clear(); list.seriesEpisodes = 0;
             list.xtream = false;
@@ -220,13 +228,23 @@ struct App {
         std::vector<Entry>().swap(list.movies);                // canais (se houver lista M3U) ficam; filmes e series passam a vir dos addons
         list.movieCats.clear(); list.seriesCats.clear(); list.seriesTree.clear(); list.seriesInfo.clear(); list.seriesEpisodes = 0;
         addonSrc_.clear(); addonMovieIdx_.clear();
+        purgeAddonChannels();                                  // canais da lista IPTV ficam; so saem as categorias de canais dos addons (refeitas abaixo)
+        size_t nTv = 0;
         for (size_t i = 0; i < refs.size(); i++) {
             Category c; c.name = names[i]; c.id = std::to_string(i); c.lazy = true; c.loaded = false;
-            (refs[i].type == "movie" ? list.movieCats : list.seriesCats).push_back(std::move(c));
+            if (refs[i].type == "tv") { c.id = "a:" + std::to_string(i); list.channelCats.push_back(std::move(c)); nTv++; }    // depois das categorias da lista IPTV
+            else (refs[i].type == "movie" ? list.movieCats : list.seriesCats).push_back(std::move(c));
         }
         list.xtream = true;                                    // categorias sob demanda (mesmo caminho do painel Xtream)
-        say("Addons: " + std::to_string(list.movieCats.size()) + " catalogos de filmes | " + std::to_string(list.seriesCats.size()) + " de series");
+        say("Addons: " + std::to_string(list.movieCats.size()) + " catalogos de filmes | " + std::to_string(list.seriesCats.size()) + " de series" +
+            (nTv ? " | " + std::to_string(nTv) + " de canais" : std::string()));
         return true;
+    }
+    static bool isAddonChanId(const std::string &id) { return id.size() > 2 && id[0] == 'a' && id[1] == ':'; }     // categoria de canais que veio de um addon
+    void purgeAddonChannels() {
+        auto &cv = list.channelCats;
+        cv.erase(std::remove_if(cv.begin(), cv.end(), [](const Category &c) { return isAddonChanId(c.id); }), cv.end());
+        addonChanIdx_.clear();
     }
     static std::string addonGenreName(const std::string &g) {            // generos do Stremio (ingles) -> portugues; o que nao esta na tabela fica como veio
         static const char *tbl[][2] = {{"Action","Ação"},{"Adventure","Aventura"},{"Animation","Animação"},{"Biography","Biografia"},{"Comedy","Comédia"},{"Crime","Crime"},
@@ -239,7 +257,7 @@ struct App {
     }
     // catalogo que da para abrir sozinho: filme/serie, sem parametro obrigatorio alem de busca/paginacao... e que nao e so de busca
     static bool addonCatalogUsable(const addons::Catalog &c) {
-        if (c.type != "movie" && c.type != "series") return false;
+        if (c.type != "movie" && c.type != "series" && c.type != "tv") return false;
         for (auto &e : c.extras) if (e.required) return false;
         return true;
     }
@@ -274,7 +292,19 @@ struct App {
         if (cat) { for (uint32_t i : cat->items) haveIdx.insert(i); for (auto &n : cat->series) haveName.insert(n); }
         for (const auto &it : items) {
             if (it.id.empty()) continue;
-            if (t == Tab::Movies) {
+            if (t == Tab::Channels) {                                           // canal ao vivo de addon (tipo tv)
+                const std::string ref = "stremio:tv/" + it.id;
+                uint32_t idx;
+                auto f = addonChanIdx_.find(ref);
+                if (f != addonChanIdx_.end() && f->second < list.channels.size()) idx = f->second;
+                else {
+                    Entry e; e.kind = Kind::Channel; e.name = it.name.empty() ? it.id : it.name; e.url = ref; e.logo = it.poster;
+                    list.channels.push_back(std::move(e));
+                    idx = (uint32_t)list.channels.size() - 1;
+                    addonChanIdx_[ref] = idx;
+                }
+                if (cat && haveIdx.insert(idx).second) { cat->items.push_back(idx); added++; }
+            } else if (t == Tab::Movies) {
                 const std::string ref = "stremio:movie/" + it.id;
                 uint32_t idx;
                 auto f = addonMovieIdx_.find(ref);
@@ -322,11 +352,11 @@ struct App {
     }
 
     bool ensureAddonCategory(Tab t, int idx) {
-        std::vector<Category> &cv = t == Tab::Movies ? list.movieCats : list.seriesCats;
+        std::vector<Category> &cv = t == Tab::Channels ? list.channelCats : t == Tab::Movies ? list.movieCats : list.seriesCats;
         if (idx < 0 || idx >= (int)cv.size()) return false;
         Category &c = cv[idx];
         if (!c.unloaded()) return true;
-        const size_t ri = (size_t)atoi(c.id.c_str());
+        const size_t ri = (size_t)atoi(c.id.c_str() + (isAddonChanId(c.id) ? 2 : 0));
         if (c.id.empty() || ri >= addonCats_.size()) return false;
         say("Carregando \"" + c.name + "\"...");
         pf.busy("Carregando \"" + c.name + "\"...");
@@ -489,7 +519,7 @@ struct App {
         if (got.empty()) { err = firstErr.empty() ? "Nenhum link direto (HTTP) encontrado nos addons" : "Nenhum link: " + firstErr; return false; }
         std::stable_sort(got.begin(), got.end(), [](const addons::StreamOpt &x, const addons::StreamOpt &y) { return x.score > y.score; });
         std::unordered_set<std::string> seenUrl;
-        for (auto &x : got) { if (out.size() >= 6) break; if (seenUrl.insert(x.url).second) { urlMarkVod(x.url); out.push_back(x); } }
+        for (auto &x : got) { if (out.size() >= 6) break; if (seenUrl.insert(x.url).second) { if (type != "tv") urlMarkVod(x.url); out.push_back(x); } }   // canal (tv) NAO e filme: toca ao vivo
         return true;
     }
 
@@ -612,7 +642,7 @@ struct App {
 
     void dropLoaded() {
         stopPrefetch(0.3);                                  // indices mudam: o catalogo em segundo plano para
-        std::vector<Entry>().swap(list.channels); std::vector<Entry>().swap(list.movies);
+        std::vector<Entry>().swap(list.channels); std::vector<Entry>().swap(list.movies); addonChanIdx_.clear();
         list.seriesTree.clear(); list.seriesInfo.clear(); list.seriesEpisodes = 0;
         for (auto *cv : {&list.channelCats, &list.movieCats, &list.seriesCats})
             for (auto &c : *cv) if (c.lazy && c.loaded) { std::vector<uint32_t>().swap(c.items); std::vector<std::string>().swap(c.series); c.loaded = false; }
@@ -621,6 +651,7 @@ struct App {
     // Baixa os itens da categoria (se ainda nao baixou). true = categoria pronta.
     bool ensureCategory(Tab t, int idx) {
         if (addonMode && (t == Tab::Movies || t == Tab::Series)) return ensureAddonCategory(t, idx);
+        if (addonMode && t == Tab::Channels && idx >= 0 && idx < (int)list.channelCats.size() && isAddonChanId(list.channelCats[idx].id)) return ensureAddonCategory(t, idx);
         if (!xt.active || t == Tab::Kick) return true;
         std::vector<Category> &cv = t == Tab::Channels ? list.channelCats : t == Tab::Movies ? list.movieCats : list.seriesCats;
         if (idx < 0 || idx >= (int)cv.size()) return false;
@@ -734,7 +765,7 @@ struct App {
         for (size_t i = 0; i < mx; i++) {                      // intercala as abas: a 1a categoria de cada uma chega logo
             if (i < n[1]) jobs.push_back({Tab::Movies, (int)i, list.movieCats[i].id});
             if (i < n[2]) jobs.push_back({Tab::Series, (int)i, list.seriesCats[i].id});
-            if (i < n[0]) jobs.push_back({Tab::Channels, (int)i, list.channelCats[i].id});
+            if (i < n[0] && !isAddonChanId(list.channelCats[i].id)) jobs.push_back({Tab::Channels, (int)i, list.channelCats[i].id});
         }
         if (jobs.empty()) return;
         auto sh = std::make_shared<PfShared>(); sh->total = jobs.size();

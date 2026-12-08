@@ -756,7 +756,7 @@ struct UI {
           } }
         if (!m3uUrl.empty() && defaultUrl.empty()) addSavedList(m3uUrl, false);
         app.srcMode = app.pf.loadSetting("srcmode");
-        if (app.srcMode != "iptv" && app.srcMode != "addons") app.srcMode.clear();
+        if (app.srcMode != "iptv" && app.srcMode != "addons") app.srcMode = "addons";       // PADRAO: por addons (a lista IPTV so quando o usuario escolhe em Fontes)
     }
     static constexpr size_t kMaxLists = 8;
     void saveLists() { std::string s; for (auto &u : m3uLists) s += u + "\n"; app.pf.saveSetting("m3ulists", s); }

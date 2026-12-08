@@ -900,6 +900,36 @@ struct Ps4Platform : Platform {
         if (!v.empty()) fwrite(v.data(), 1, v.size(), f);
         fclose(f);
     }
+    // Arquivo maior que uma configuracao (copia dos manifests dos addons). Gravacao ATOMICA: escreve num .tmp e renomeia por cima; fechar o app
+    // no meio nao deixa o arquivo pela metade. Pode ser chamado da thread dos addons.
+    std::string loadBlob(const std::string &name, size_t maxBytes) override {
+        const std::string p = "/data/kickiptv_" + name + ".dat";
+        int fd = sceKernelOpen(p.c_str(), 0, 0);
+        if (fd < 0) return "";
+        std::string out; char buf[4096];
+        for (;;) {
+            long n = (long)sceKernelRead(fd, buf, sizeof buf);
+            if (n <= 0) break;
+            out.append(buf, (size_t)n);
+            if (out.size() > maxBytes) { out.clear(); break; }
+        }
+        sceKernelClose(fd);
+        return out;
+    }
+    void saveBlob(const std::string &name, const std::string &data) override {
+        const std::string p = "/data/kickiptv_" + name + ".dat", t = p + ".tmp";
+        FILE *f = fopen(t.c_str(), "wb");
+        if (!f) return;
+        bool ok = data.empty() || fwrite(data.data(), 1, data.size(), f) == data.size();
+        if (fflush(f) != 0) ok = false;
+        fclose(f);
+        if (!ok) { remove(t.c_str()); return; }
+        if (rename(t.c_str(), p.c_str()) != 0) {                          // sem rename: grava direto (menos seguro, mas nao perde a copia)
+            FILE *g = fopen(p.c_str(), "wb");
+            if (g) { fwrite(data.data(), 1, data.size(), g); fclose(g); }
+            remove(t.c_str());
+        }
+    }
 
     // ---- copia local da lista M3U: abrir o app nao baixa tudo de novo ----
     // Dois arquivos (a/b) se revezam: o download novo grava no que NAO esta valido; so quando termina inteiro a configuracao
@@ -4102,7 +4132,7 @@ int main() {
     pf.app = &app;
     app.addonSvc.log = [](const std::string &m) { trace(m.c_str()); };      // addons parte 2: catalogo/meta (so servidor e motivo)
     app.addonMgr.log = [](const std::string &m) { trace(m.c_str()); };      // addons: so o servidor e o motivo (nunca o link inteiro)
-    app.addonsStart(4000);                     // addons (parte 1): le /data/kickiptv_addons.txt e baixa os manifests em segundo plano, depois da abertura
+    app.addonsStart(500);                      // addons (padrao ao abrir): carrega a COPIA dos manifests na hora (categorias ja aparecem) e atualiza pela rede em segundo plano
     UI ui(app);
     if (fileExists("/data/kickiptv_sem_efeitos")) { ui.fxMax = 0; ui.fxLevel = 0; trace("efeitos: desligados (/data/kickiptv_sem_efeitos)"); }
     trace("ui-ok");

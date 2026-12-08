@@ -92,6 +92,8 @@ inline std::string vodContainerExt(const std::string &head, const std::string &u
 // Canal: ".ts", ".m3u8" ou sem extensao fora de /movie/ e /series/.
 // Addons Stremio: filmes/episodios do catalogo tem um endereco interno "stremio:filme/ID" (o app descobre o link de video na hora de assistir).
 inline bool urlIsStremioRef(const std::string &url) { return url.compare(0, 8, "stremio:") == 0; }
+// Canal de addon Stremio (tipo "tv"): "stremio:tv/ID". E AO VIVO (sem pausa/seek/progresso), ao contrario de filmes e episodios.
+inline bool urlIsStremioTv(const std::string &url) { return url.compare(0, 11, "stremio:tv/") == 0; }
 
 // Link direto de um addon (muitas vezes SEM extensao, ex.: .../download/abc123): vale como filme/serie, nunca como canal ao vivo.
 // O app registra aqui os links que resolveu; a lista e pequena (so os ultimos) e vale ate o app fechar.
@@ -109,5 +111,5 @@ inline bool urlIsMarkedVod(const std::string &url) {
     for (auto &x : urlVodRegistry()) if (x == url) return true;
     return false;
 }
-inline bool urlIsVodMedia(const std::string &url) { return urlIsVideoFile(url) || urlIsXtreamVod(url) || urlIsStremioRef(url) || urlIsMarkedVod(url); }
+inline bool urlIsVodMedia(const std::string &url) { return urlIsVideoFile(url) || urlIsXtreamVod(url) || (urlIsStremioRef(url) && !urlIsStremioTv(url)) || urlIsMarkedVod(url); }
 

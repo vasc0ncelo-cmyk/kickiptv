@@ -53,6 +53,7 @@ struct Info {
     std::vector<std::string> streamTypes;     // tipos que o recurso stream atende (vazio = os tipos do addon)
     int state = Pending;
     std::string error;                   // motivo, quando state == Failed
+    bool stale = false;                  // veio da copia salva: ja esta Ready (as categorias aparecem na hora), mas vale atualizar em segundo plano
 };
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -265,6 +266,72 @@ inline std::string httpWhy(int st) {
 // ---------------------------------------------------------------------------------------------------------------------
 // Gerenciador: lista salva + download em segundo plano. Chame start/add/remove/refresh SO da thread principal; snapshot/version de qualquer uma.
 
+// ---------------------------------------------------------------------------------------------------------------------
+// Copia salva dos manifests (abrir o app JA com as categorias dos addons, sem esperar a rede). Texto, uma linha por campo, separado por TAB
+// (clean() ja tirou tabs e quebras dos campos). A thread de rede atualiza depois; se a rede falhar, a copia continua valendo.
+static const size_t kMaxCache = 160 * 1024;
+
+inline std::string serializeInfos(const std::vector<Info> &infos) {
+    std::string o;
+    auto list = [&](char tag, const std::vector<std::string> &v) { if (v.empty()) return; o += tag; for (auto &x : v) { o += '\t'; o += x; } o += '\n'; };
+    for (auto &a : infos) {
+        if (a.state != Ready) continue;
+        std::string blk = "A\t" + a.url + "\t" + a.id + "\t" + a.name + "\t" + (a.hasCatalog ? "1" : "0") + (a.hasMeta ? "1" : "0") + (a.hasStream ? "1" : "0") + "\n";
+        std::string keep; keep.swap(o);
+        list('T', a.types); list('M', a.metaPrefixes); list('P', a.streamPrefixes); list('Y', a.streamTypes);
+        for (auto &c : a.catalogs) {
+            o += "C\t" + c.type + "\t" + c.id + "\t" + c.name + "\n";
+            for (auto &e : c.extras) { o += "X\t" + e.name + "\t" + (e.required ? "1" : "0"); for (auto &op : e.options) { o += '\t'; o += op; } o += '\n'; }
+        }
+        std::string body; body.swap(o); o.swap(keep);
+        if (o.size() + blk.size() + body.size() > kMaxCache) break;
+        o += blk; o += body;
+    }
+    return o;
+}
+
+inline std::vector<std::string> splitTab(const std::string &line) {
+    std::vector<std::string> v; size_t a = 0;
+    for (;;) { size_t b = line.find('\t', a); v.push_back(line.substr(a, b == std::string::npos ? std::string::npos : b - a)); if (b == std::string::npos) break; a = b + 1; }
+    return v;
+}
+
+inline void parseInfos(const std::string &text, std::vector<Info> &out) {
+    out.clear();
+    if (text.empty() || text.size() > kMaxCache + 1024) return;
+    size_t pos = 0;
+    auto listInto = [](const std::vector<std::string> &f, std::vector<std::string> &dst, size_t maxN) {
+        dst.clear(); for (size_t i = 1; i < f.size() && dst.size() < maxN; i++) { std::string x = clean(f[i], 200); if (!x.empty()) dst.push_back(x); }
+    };
+    while (pos < text.size()) {
+        size_t e = text.find('\n', pos); if (e == std::string::npos) e = text.size();
+        const std::vector<std::string> f = splitTab(text.substr(pos, e - pos)); pos = e + 1;
+        if (f.empty() || f[0].size() != 1) continue;
+        const char tag = f[0][0];
+        if (tag == 'A') {
+            if (f.size() < 5 || out.size() >= kMaxAddons) { if (out.size() >= kMaxAddons) break; continue; }
+            Info i; i.url = f[1]; i.id = clean(f[2], 200); i.name = clean(f[3], 200);
+            i.hasCatalog = f[4].size() > 0 && f[4][0] == '1'; i.hasMeta = f[4].size() > 1 && f[4][1] == '1'; i.hasStream = f[4].size() > 2 && f[4][2] == '1';
+            i.state = Ready; i.stale = true;
+            if (i.url.empty() || i.url.size() > kMaxUrl) continue;
+            out.push_back(std::move(i));
+            continue;
+        }
+        if (out.empty()) continue;
+        Info &a = out.back();
+        if (tag == 'T') listInto(f, a.types, kMaxTypes);
+        else if (tag == 'M') listInto(f, a.metaPrefixes, kMaxPrefixes);
+        else if (tag == 'P') listInto(f, a.streamPrefixes, kMaxPrefixes);
+        else if (tag == 'Y') listInto(f, a.streamTypes, kMaxTypes);
+        else if (tag == 'C' && f.size() >= 4 && a.catalogs.size() < kMaxCatalogs) { Catalog c; c.type = clean(f[1], 40); c.id = clean(f[2], 200); c.name = clean(f[3], 200); a.catalogs.push_back(std::move(c)); }
+        else if (tag == 'X' && f.size() >= 3 && !a.catalogs.empty() && a.catalogs.back().extras.size() < kMaxExtras) {
+            Extra x; x.name = clean(f[1], 60); x.required = f[2] == "1";
+            for (size_t i = 3; i < f.size() && x.options.size() < kMaxOptions; i++) { std::string o = clean(f[i], 120); if (!o.empty()) x.options.push_back(o); }
+            a.catalogs.back().extras.push_back(std::move(x));
+        }
+    }
+}
+
 using Fetch = std::function<int(const std::string &url, std::string &body, size_t maxBytes)>;   // retorna o status HTTP (0 = sem resposta); nao pode guardar mais que maxBytes
 using LoadFn = std::function<std::string()>;
 using SaveFn = std::function<void(const std::string &)>;
@@ -279,6 +346,8 @@ public:
     Manager &operator=(const Manager &) = delete;
 
     void setIo(LoadFn load, SaveFn save, Fetch fetch) { load_ = std::move(load); save_ = std::move(save); fetch_ = std::move(fetch); }
+    // Copia salva dos manifests (opcional): na abertura os addons ja entram como Ready, e a rede so atualiza.
+    void setCacheIo(LoadFn load, SaveFn save) { cacheLoad_ = std::move(load); cacheSave_ = std::move(save); }
 
     // Le a lista salva e comeca a baixar os manifests depois de 'delayMs' (nao disputa a rede com a abertura do app). Nao bloqueia.
     void start(int delayMs = 0) {
@@ -288,6 +357,11 @@ public:
             std::lock_guard<std::mutex> l(sh_->m);
             sh_->list.clear();
             for (auto &u : urls) { Info i; i.url = u; sh_->list.push_back(std::move(i)); }
+            if (cacheLoad_) {                                       // copia salva: ja Ready (categorias na hora); a rede atualiza em segundo plano
+                std::vector<Info> cached; std::string txt; try { txt = cacheLoad_(); } catch (...) {}
+                parseInfos(txt, cached);
+                for (auto &c : cached) for (auto &i : sh_->list) if (i.url == c.url) { i = c; break; }
+            }
             sh_->ver++;
         }
         kick(delayMs);
@@ -370,6 +444,8 @@ private:
     std::thread th_;
     LoadFn load_;
     SaveFn save_;
+    LoadFn cacheLoad_;
+    SaveFn cacheSave_;
     Fetch fetch_;
     bool loaded_ = false;
 
@@ -405,7 +481,7 @@ private:
             std::lock_guard<std::mutex> l(sh->m);
             if (sh->stop.load() || sh->running) return;             // se ja roda, ela mesma pega os pendentes
             bool any = false;
-            for (auto &i : sh->list) if (i.state == Pending) { any = true; break; }
+            for (auto &i : sh->list) if (i.state == Pending || (i.stale && i.state == Ready)) { any = true; break; }
             if (!any) return;
             sh->running = true; start = true;
         }
@@ -413,19 +489,23 @@ private:
         if (th_.joinable()) th_.join();                            // a anterior ja terminou (running estava falso)
         Fetch fetch = fetch_;
         auto logf = log;
-        th_ = std::thread([sh, fetch, logf, delayMs] {
+        SaveFn csave = cacheSave_;
+        th_ = std::thread([sh, fetch, logf, delayMs, csave] {
             bgPrio();
             try {
                 pause(sh, delayMs);
                 for (;;) {
-                    std::string url;
+                    std::string url; bool fromCache = false;
                     {
                         std::lock_guard<std::mutex> l(sh->m);
                         if (sh->stop.load()) { sh->running = false; return; }
                         Info *next = nullptr;
                         for (auto &i : sh->list) if (i.state == Pending) { next = &i; break; }
+                        if (!next) for (auto &i : sh->list) if (i.stale && i.state == Ready) { next = &i; fromCache = true; break; }
                         if (!next) { sh->running = false; return; }
-                        next->state = Loading; url = next->url; sh->ver++;
+                        url = next->url;
+                        if (fromCache) next->stale = false;                 // a copia salva continua Ready enquanto atualiza
+                        else { next->state = Loading; sh->ver++; }
                     }
                     Info got; std::string err;
                     bool ok = false;
@@ -433,12 +513,16 @@ private:
                     {
                         std::lock_guard<std::mutex> l(sh->m);
                         for (auto &i : sh->list) {
-                            if (i.url != url || i.state != Loading) continue;     // foi removido (ou mandado baixar de novo) enquanto baixava
-                            if (ok) { i.id = got.id; i.name = got.name; i.types = got.types; i.catalogs = got.catalogs; i.hasCatalog = got.hasCatalog; i.hasMeta = got.hasMeta; i.hasStream = got.hasStream; i.metaPrefixes = got.metaPrefixes; i.streamPrefixes = got.streamPrefixes; i.streamTypes = got.streamTypes; i.state = Ready; i.error.clear(); }
-                            else { i.state = Failed; i.error = err; }
+                            if (i.url != url || i.state != (fromCache ? Ready : Loading)) continue;     // foi removido (ou mandado baixar de novo) enquanto baixava
+                            if (ok) { i.id = got.id; i.name = got.name; i.types = got.types; i.catalogs = got.catalogs; i.hasCatalog = got.hasCatalog; i.hasMeta = got.hasMeta; i.hasStream = got.hasStream; i.metaPrefixes = got.metaPrefixes; i.streamPrefixes = got.streamPrefixes; i.streamTypes = got.streamTypes; i.state = Ready; i.stale = false; i.error.clear(); }
+                            else if (!fromCache) { i.state = Failed; i.error = err; }      // falhou com copia salva: a copia continua valendo
                             sh->ver++;
                             break;
                         }
+                    }
+                    if (ok && csave) {                                  // grava a copia para a proxima abertura
+                        std::string txt; { std::lock_guard<std::mutex> l(sh->m); txt = serializeInfos(sh->list); }
+                        try { csave(txt); } catch (...) {}
                     }
                     if (logf) {
                         try {
