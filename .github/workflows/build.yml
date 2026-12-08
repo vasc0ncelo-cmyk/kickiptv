@@ -84,6 +84,7 @@ jobs:
           g++ -std=c++17 -o ho tests/test_hero.cpp src/m3u.cpp && ./ho
           g++ -std=c++17 -pthread -o ad tests/test_addons.cpp src/m3u.cpp && ./ad
           g++ -std=c++17 -pthread -o ac tests/test_addoncat.cpp src/m3u.cpp && ./ac
+          g++ -std=c++17 -pthread -o asr tests/test_addonsrc.cpp src/m3u.cpp && ./asr
       - name: Lista padrao do app (segredo LIST_URL, opcional)
         env:
           LIST_URL: ${{ secrets.LIST_URL }}
