@@ -2189,6 +2189,7 @@ private:
     }
 
 public:
+    bool sourceIsAddons() const { return useAddons(); }      // (useAddons e privado; o loop principal precisa saber a fonte ativa)
     // Pagina de detalhes (detailpage.hpp)
     void openMovieDetail(const Entry &e, const std::string &category);
     void openSeriesDetail(const std::string &name, const std::string &category);

@@ -4448,7 +4448,7 @@ int main() {
             if (!wasSafe) { g_safeM3U = true; pf.saveSetting("safem3u", "1"); trace("modo-seguro-ligado"); }
             else skipAuto = true;
         }
-        const bool listWanted = ui.hasSavedList() && !ui.useAddons();     // fonte "Addons": a lista IPTV so carrega quando voce escolhe "Lista IPTV" em Fontes
+        const bool listWanted = ui.hasSavedList() && !ui.sourceIsAddons();     // fonte "Addons": a lista IPTV so carrega quando voce escolhe "Lista IPTV" em Fontes
         if (listWanted && skipAuto) {
             app.say("A lista M3U fechou o app na ultima vez - abra LISTA M3U e aperte X.");
         } else if (listWanted) {
