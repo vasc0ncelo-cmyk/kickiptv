@@ -370,52 +370,81 @@ struct App {
     }
     // Carrega em SEGUNDO PLANO (uma por vez, sem bloquear) as categorias dos addons que ainda nao foram abertas: antes o conteudo de cada
     // categoria so aparecia depois de passar por ela. Chamar a cada ~250 ms no menu. true = entrou conteudo novo (redesenhar).
-    std::string addonPfKey_, addonPfSig_; int addonPfT_ = 0, addonPfIdx_ = -1;
+    struct AddonPf { std::string key; int t; int idx; };
+    std::vector<AddonPf> addonPf_;                        // pedidos de categoria em andamento (ate kAddonPfInFlight ao mesmo tempo)
+    std::string addonPfSig_; int addonPfDone_ = 0, addonPfTotal_ = 0, addonPfShown_ = -1; bool addonPfBusy_ = false;
     std::unordered_set<std::string> addonPfTried_;
+    static constexpr size_t kAddonPfInFlight = 8;
+    // Baixa as categorias em segundo plano (varias ao mesmo tempo) e as preenche na thread principal, como a lista M3U: "Carregando catalogo... N/M".
     bool addonPrefetchTick() {
-        if (!addonMode || addonCats_.empty()) { addonPfKey_.clear(); return false; }
-        if (addonPfSig_ != addonSig_) { addonPfSig_ = addonSig_; addonPfKey_.clear(); addonPfTried_.clear(); }
+        if (!addonMode || addonCats_.empty()) { addonPf_.clear(); return false; }
+        if (addonPfSig_ != addonSig_) { addonPfSig_ = addonSig_; addonPf_.clear(); addonPfTried_.clear(); addonPfDone_ = 0; addonPfTotal_ = -1; addonPfShown_ = -1; addonPfBusy_ = false; }
         auto vec = [&](int t) -> std::vector<Category> & { return t == 2 ? list.channelCats : t == 0 ? list.movieCats : list.seriesCats; };
         auto tabOf = [](int t) { return t == 2 ? Tab::Channels : t == 0 ? Tab::Movies : Tab::Series; };
         auto refIdx = [&](const Category &c) -> long { if (c.id.empty()) return -1; const bool ch = isAddonChanId(c.id); if (c.id.size() <= (ch ? 2u : 0u)) return -1; long ri = atol(c.id.c_str() + (ch ? 2 : 0)); return ri >= 0 && (size_t)ri < addonCats_.size() ? ri : -1; };
-        if (!addonPfKey_.empty()) {
-            const int st = addonSvc.state(addonPfKey_);
-            if (st == addons::Pending || st == addons::Loading) return false;
-            const std::string key = addonPfKey_; addonPfKey_.clear();
-            std::vector<Category> &cv = vec(addonPfT_);
-            if (addonPfIdx_ < 0 || addonPfIdx_ >= (int)cv.size()) return false;
-            Category &c = cv[addonPfIdx_];
-            if (st != addons::Ready || !c.unloaded()) return false;            // o usuario ja abriu esta categoria (ou falhou): nao duplica
-            const long ri = refIdx(c); if (ri < 0) return false;
+        auto eligible = [&](int t, const Category &c) { return c.unloaded() && !(t == 2 && !isAddonChanId(c.id)) && refIdx(c) >= 0; };
+        if (addonPfTotal_ < 0) {                                           // primeira vez com estas categorias: conta quantas vao carregar
+            addonPfTotal_ = 0;
+            for (int t : {0, 1, 2}) for (auto &c : vec(t)) if (eligible(t, c)) addonPfTotal_++;
+        }
+        bool changed = false;
+        const auto t0 = std::chrono::steady_clock::now();
+        // 1) recolhe o que ja chegou (no maximo ~12 ms por chamada: a tela nao trava)
+        for (size_t i = 0; i < addonPf_.size();) {
+            const int st = addonSvc.state(addonPf_[i].key);
+            if (st == addons::Pending || st == addons::Loading) { i++; continue; }
+            if (std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() > 0.012) break;
+            AddonPf pf1 = addonPf_[i]; addonPf_.erase(addonPf_.begin() + i);
+            addonPfDone_++;
+            std::vector<Category> &cv = vec(pf1.t);
+            if (st != addons::Ready || pf1.idx < 0 || pf1.idx >= (int)cv.size()) continue;
+            Category &c = cv[pf1.idx];
+            if (!c.unloaded()) continue;                                    // o usuario ja abriu esta categoria
+            const long ri = refIdx(c); if (ri < 0) continue;
             addons::CatalogPage pg; std::string err; addons::Info a;
-            if (addonSvc.catalogGet(key, pg, err) != addons::Ready || !addonMgr.find(addonCats_[ri].addonUrl, a)) return false;
+            if (addonSvc.catalogGet(pf1.key, pg, err) != addons::Ready || !addonMgr.find(addonCats_[ri].addonUrl, a)) continue;
             c.items.clear(); c.series.clear();
-            addonAddItems(tabOf(addonPfT_), a, pg.items, &c);
+            addonAddItems(tabOf(pf1.t), a, pg.items, &c);
             addonCats_[ri].nextSkip = pg.nextSkip; addonCats_[ri].more = pg.more;
             c.loaded = true;
-            return true;
+            changed = true;
         }
+        // 2) completa a fila de pedidos
         for (int t : {0, 1, 2}) {
+            if (addonPf_.size() >= kAddonPfInFlight) break;
             std::vector<Category> &cv = vec(t);
-            for (int i = 0; i < (int)cv.size(); i++) {
+            for (int i = 0; i < (int)cv.size() && addonPf_.size() < kAddonPfInFlight; i++) {
                 Category &c = cv[i];
-                if (!c.unloaded() || (t == 2 && !isAddonChanId(c.id))) continue;
+                if (!eligible(t, c)) continue;
                 const std::string tk = std::to_string(t) + ":" + std::to_string(i);
                 if (addonPfTried_.count(tk)) continue;
                 addonPfTried_.insert(tk);
-                const long ri = refIdx(c); if (ri < 0) continue;
+                const long ri = refIdx(c);
                 const AddonCatRef &ref = addonCats_[ri];
-                addons::Info a; if (!addonMgr.find(ref.addonUrl, a)) continue;
+                addons::Info a; if (!addonMgr.find(ref.addonUrl, a)) { addonPfDone_++; continue; }
                 const addons::Catalog *cat = nullptr;
                 for (auto &k : a.catalogs) if (k.type == ref.type && k.id == ref.id) { cat = &k; break; }
-                if (!cat) continue;
+                if (!cat) { addonPfDone_++; continue; }
                 std::string key, err;
-                if (!addonSvc.requestCatalog(a, *cat, "", 0, key, err, ref.genre)) continue;
-                addonPfKey_ = key; addonPfT_ = t; addonPfIdx_ = i;
-                return false;
+                if (!addonSvc.requestCatalog(a, *cat, "", 0, key, err, ref.genre)) { addonPfDone_++; continue; }
+                addonPf_.push_back({key, t, i});
             }
         }
-        return false;
+        // 3) progresso
+        if (!addonPf_.empty()) {
+            addonPfBusy_ = true;
+            if (addonPfDone_ > addonPfTotal_) addonPfTotal_ = addonPfDone_;
+            if (addonPfShown_ != addonPfDone_) {                            // so redesenha quando o contador anda
+                addonPfShown_ = addonPfDone_;
+                say("Carregando catalogo... " + std::to_string(addonPfDone_) + "/" + std::to_string(addonPfTotal_) + " categorias");
+                changed = true;
+            }
+        } else if (addonPfBusy_) {
+            addonPfBusy_ = false;
+            say("Catalogo carregado: " + std::to_string(list.movies.size()) + " filmes | " + std::to_string(list.seriesInfo.size()) + " series | " + std::to_string(list.channels.size()) + " canais");
+            changed = true;
+        }
+        return changed;
     }
     // Chegou ao fim da lista: abre a proxima pagina do catalogo (paginacao do Stremio). true = entraram itens novos.
     bool addonMore(Tab t, const std::string &catId) {

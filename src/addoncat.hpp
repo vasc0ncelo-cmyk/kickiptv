@@ -18,15 +18,16 @@ static const size_t kMaxCatalogBody = 384 * 1024;      // pagina de catalogo: 10
 static const size_t kMaxMetaBody = 768 * 1024;         // meta com episodios (series longas passam de 300 KB)
 static const size_t kMaxItems = 100;                   // itens guardados por pagina
 static const size_t kMaxVideos = 2000;                 // episodios guardados por meta
-static const size_t kMaxCachedCatalogs = 8;            // paginas de catalogo na memoria
+static const size_t kMaxCachedCatalogs = 16;           // paginas de catalogo na memoria
 static const size_t kMaxCachedMetas = 6;
 static const size_t kMaxStreamBody = 256 * 1024;       // resposta de /stream
 static const size_t kMaxStreams = 40;
 static const size_t kMaxTorrents = 24;                // torrents guardados por addon (Torrentio manda ~500)                  // links guardados por addon
 static const size_t kMaxStreamUrl = 2000;              // links de debrid com token passam de 500 caracteres
-static const size_t kMaxCachedStreams = 8;
-static const size_t kMaxQueue = 6;                     // pedidos esperando (o mais antigo sai quando chega um novo: vale o que a tela quer agora)
+static const size_t kMaxCachedStreams = 16;
+static const size_t kMaxQueue = 12;                    // pedidos esperando (o mais antigo sai quando chega um novo: vale o que a tela quer agora)
 static const int kRetryAfterMs = 3000;                 // pedir de novo algo que falhou: so depois disso
+static const int kWorkers = 3;                         // consultas de rede ao mesmo tempo
 
 // Item de um catalogo (lista de filmes/series)
 struct Item {
@@ -447,12 +448,12 @@ public:
         sh->stop = true;
         auto until = std::chrono::steady_clock::now() + std::chrono::duration<double>(waitSec);
         for (;;) {
-            { std::lock_guard<std::mutex> l(sh->m); if (!sh->running) break; }
+            { std::lock_guard<std::mutex> l(sh->m); if (sh->nrun == 0) break; }
             if (std::chrono::steady_clock::now() >= until) break;
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
         }
-        bool done; { std::lock_guard<std::mutex> l(sh->m); done = !sh->running; }
-        if (th_.joinable()) { if (done) th_.join(); else th_.detach(); }
+        for (auto &w : ths_) if (w.first.joinable()) { if (w.second->load()) w.first.join(); else w.first.detach(); }
+        ths_.clear();
     }
 
 private:
@@ -472,10 +473,11 @@ private:
         uint64_t tick = 0;
         std::atomic<bool> stop{false};
         std::atomic<unsigned> ver{0};
-        bool running = false;
+        int nrun = 0;                                       // threads de rede vivas
+        bool running = false;                               // nrun > 0
     };
     std::shared_ptr<Shared> sh_;
-    std::thread th_;
+    std::vector<std::pair<std::thread, std::shared_ptr<std::atomic<bool>>>> ths_;   // thread + "terminou"
     Fetch fetch_;
 
     static void pause(const std::shared_ptr<Shared> &sh, int ms) {
@@ -520,20 +522,24 @@ private:
             sh->q.push_back(key);
             while (sh->q.size() > kMaxQueue) { sh->cache.erase(sh->q.front()); sh->q.pop_front(); }   // o mais antigo da fila sai: vale o pedido novo
             sh->ver++;
-            if (!sh->running) { sh->running = true; start = true; }
+            if (sh->nrun < kWorkers && !sh->q.empty()) { sh->nrun++; sh->running = true; start = true; }
         }
         if (!start) return;                                // a thread que ja roda pega este pedido
-        if (th_.joinable()) th_.join();                    // a anterior ja terminou (running estava falso)
+        for (size_t i = 0; i < ths_.size();) {              // recolhe as threads que ja terminaram
+            if (ths_[i].second->load()) { if (ths_[i].first.joinable()) ths_[i].first.join(); ths_.erase(ths_.begin() + i); } else i++;
+        }
         Fetch fetch = fetch_;
         auto logf = log;
-        th_ = std::thread([sh, fetch, logf] {
+        auto done = std::make_shared<std::atomic<bool>>(false);
+        std::thread nt([sh, fetch, logf, done] {
+            struct Fin { std::shared_ptr<std::atomic<bool>> d; ~Fin() { d->store(true); } } fin{done};
             bgPrio();
             try {
                 for (;;) {
                     std::string key, url, defType, metaId, addonName; int kind = 0, skip = 0; bool skipOk = false;
                     {
                         std::lock_guard<std::mutex> l(sh->m);
-                        if (sh->stop.load() || sh->q.empty()) { sh->running = false; return; }
+                        if (sh->stop.load() || sh->q.empty()) { if (--sh->nrun <= 0) { sh->nrun = 0; sh->running = false; } return; }
                         key = sh->q.back(); sh->q.pop_back();               // o pedido mais novo primeiro: e o que a tela esta esperando
                         auto it = sh->cache.find(key);
                         if (it == sh->cache.end()) continue;
@@ -562,13 +568,14 @@ private:
                             else logf(std::string("addon-") + tag + "-falhou " + h + " " + err);
                         } catch (...) {}
                     }
-                    pause(sh, 150);                                         // respiro: a rede continua livre para capas e video
+                    pause(sh, 30);                                          // respiro curto: a rede continua livre para capas e video
                 }
             } catch (...) {
                 std::lock_guard<std::mutex> l(sh->m);
-                sh->running = false;                                        // excecao solta numa thread fecharia o app inteiro
+                if (--sh->nrun <= 0) { sh->nrun = 0; sh->running = false; }   // excecao solta numa thread fecharia o app inteiro
             }
         });
+        ths_.emplace_back(std::move(nt), done);
     }
 
     // Baixa (ate 2 tentativas se o servidor nao respondeu ou esta com problema) e le. Corpo acima do limite entra cortado.

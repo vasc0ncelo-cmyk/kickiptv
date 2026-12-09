@@ -1265,6 +1265,8 @@ struct UI {
             if (app.addonAdd(t) && app.srcMode == "iptv") app.say("Addon adicionado. Para usar, escolha a fonte Addons");
             return;
         }
+        if (kind == 6) { app.setRdToken(raw); return; }                      // token do Real-Debrid (vazio = remove)
+        if (kind == 7) { app.setTorrentServer(raw); return; }                // servidor de torrent -> HTTP (vazio = remove)
         if (kind == 2) {
             const bool adding = addingList; addingList = false;
             if (adding && raw.find_first_not_of(" \t\r\n") == std::string::npos) return;     // adicionar sem digitar nada: ignora
@@ -1310,6 +1312,8 @@ struct UI {
     std::string textInitial() const {
         if (textKind == 2) return addingList ? std::string() : m3uUrl;
         if (textKind == 3) return searchQ;
+        if (textKind == 6) return std::string();                           // token: nunca mostra o salvo
+        if (textKind == 7) return app.torrentServer();
         return kickLast;
     }
 
@@ -1337,11 +1341,16 @@ struct UI {
         if (url.compare(0, 7, "http://") != 0 && url.compare(0, 8, "https://") != 0) url = "http://" + url;
         const bool wasAddons = useAddons();
         if (wasAddons) { app.srcMode = "iptv"; app.addonMode = false; app.addonResetSig(); }      // lista digitada = passa a usar a lista IPTV
+        // A lista digitada fica SALVA antes de baixar: se o download falhar (rede, servidor lento), ela continua na lista de escolha
+        // e o usuario so precisa recarregar, em vez de digitar tudo de novo.
+        m3uUrl = url; app.pf.saveSetting("m3u", url); addSavedList(url);
         if (app.loadM3U(url)) {
-            m3uUrl = url; app.pf.saveSetting("m3u", url); addSavedList(url);
             if (wasAddons) app.pf.saveSetting("srcmode", "iptv");
             resetBrowse();
-        } else if (wasAddons) { app.srcMode = "addons"; app.addonResetSig(); }
+        } else {
+            if (wasAddons) { app.srcMode = "addons"; app.addonResetSig(); }
+            app.say("Lista salva, mas nao carregou agora - escolha-a em Fonte para tentar de novo");
+        }
     }
 
     // Todas as capas de filmes, series e canais (categoria por categoria). Chamar de novo enquanto baixa = cancela.
@@ -1576,6 +1585,9 @@ private:
             v.push_back({6, (int)i, a.name.empty() ? addons::hostOf(a.url) : a.name, st});
         }
         v.push_back({5, 0, "+  Adicionar addon", ""});
+        v.push_back({0, 0, "TORRENT PARA HTTP  (para addons que só entregam torrent)", ""});
+        v.push_back({7, 0, "Real-Debrid (token da API)", app.rdToken().empty() ? "não configurado" : "configurado"});
+        v.push_back({8, 0, "Servidor de torrent na rede (IP:porta)", app.torrentServer().empty() ? "não configurado" : app.torrentServer()});
         return v;
     }
     static constexpr int kSrcVisible = 10;
@@ -1633,6 +1645,8 @@ private:
         case 4: requestReload(); break;
         case 5: textKind = 5; app.pf.requestText("Link do addon (manifest.json)"); break;
         case 6: app.addonMgr.refresh((size_t)r.idx); app.say("Atualizando o addon..."); break;
+        case 7: textKind = 6; app.pf.requestText("Token do Real-Debrid"); break;
+        case 8: textKind = 7; app.pf.requestText("Servidor de torrent"); break;
         default: break;
         }
     }
@@ -1645,6 +1659,8 @@ private:
             if (u == m3uUrl) setM3U(""); else { dropSavedList(u); app.say("Lista removida"); }
         } else if (r.kind == 6) {
             app.addonMgr.remove((size_t)r.idx); app.addonResetSig(); app.say("Addon removido");
+        } else if (r.kind == 7) { app.setRdToken(""); return;
+        } else if (r.kind == 8) { app.setTorrentServer(""); return;
         } else return;
         auto n = srcRows(); if (srcCur >= (int)n.size()) srcCur = (int)n.size() - 1;
         if (srcCur < 0 || n[srcCur].kind == 0) srcMove(-1);

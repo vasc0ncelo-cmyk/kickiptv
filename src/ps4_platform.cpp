@@ -171,7 +171,8 @@ struct NetClient {
     bool ready = false, failed = false;
     int httpCtx = -1;
 
-    void L(const std::string &s) { if (log) log->push_back(s); }
+    std::mutex logMu;
+    void L(const std::string &s) { std::lock_guard<std::mutex> l(logMu); if (log) log->push_back(s); }
     static std::string hex(int v) { char b[16]; snprintf(b, sizeof b, "%08X", (unsigned)v); return b; }
 
     std::mutex initMu;
@@ -198,6 +199,22 @@ struct NetClient {
     bool get(const std::string &url, std::string &body, int &status, size_t maxBytes = 1536 * 1024,
              const char *userAgent = nullptr, const char *referer = nullptr, unsigned timeoutSec = 15) {
         std::lock_guard<std::recursive_mutex> httpLk(httpMx);
+        return getImpl(url, body, status, maxBytes, userAgent, referer, timeoutSec);
+    }
+    // Como get(), mas SEM a trava global: ate 3 consultas de addon ao mesmo tempo (catalogos carregam em paralelo, como a lista M3U).
+    std::mutex parMu; int parN = 0;
+    bool getPar(const std::string &url, std::string &body, int &status, size_t maxBytes, unsigned timeoutSec) {
+        for (;;) {                                                  // espera uma vaga (sem condition_variable: o timed_wait do PS4 e instavel)
+            { std::lock_guard<std::mutex> l(parMu); if (parN < 3) { parN++; break; } }
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        bool ok = false;
+        try { ok = getImpl(url, body, status, maxBytes, nullptr, nullptr, timeoutSec); } catch (...) { ok = false; }
+        { std::lock_guard<std::mutex> l(parMu); parN--; }
+        return ok;
+    }
+    bool getImpl(const std::string &url, std::string &body, int &status, size_t maxBytes,
+                 const char *userAgent, const char *referer, unsigned timeoutSec) {
         status = 0; body.clear();
         if (!init()) return false;
         const char *ua = userAgent ? userAgent : "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36";
@@ -555,10 +572,31 @@ static bool kickLooksLikeHtml(const std::string &b) {
 }
 static const uint64_t kMpvChunk = 2 * 1024 * 1024;   // 2 MB por pedido: menos idas a rede
 
-static void *kickMpvOpen(void * /*ud*/, const char *url, uint64_t *size_out) {
-    if (!url || !*url) return nullptr;
-    if (!strncmp(url, "kicklive://", 11)) return kickLiveOpen(size_out);
-    if (!g_net.init()) return nullptr;
+// Links de addon podem trazer espaco, acento ou aspas no caminho (nome do arquivo): o sceHttp recusa na hora ("illegal URL"). Codifica so o
+// que nao e permitido; o que ja esta como %XX e a pontuacao de URL ficam como estao.
+static std::string kickEncodeUrl(const char *u) {
+    std::string o;
+    for (const unsigned char *p = (const unsigned char *)u; *p; p++) {
+        const unsigned char c = *p;
+        if (c <= 0x20 || c >= 0x7F || c == '"' || c == '<' || c == '>' || c == '\\' || c == '^' || c == '`' || c == '{' || c == '|' || c == '}') {
+            if (c == '\r' || c == '\n') continue;
+            char b[4]; snprintf(b, sizeof b, "%%%02X", c); o += b;
+        } else o += (char)c;
+    }
+    return o;
+}
+static std::string kickUrlHost(const char *u) {
+    const char *p = strstr(u, "://"); p = p ? p + 3 : u;
+    const char *e = p; while (*e && *e != '/' && *e != '?' && *e != ':') e++;
+    return std::string(p, (size_t)(e - p));
+}
+static void *kickMpvOpen(void * /*ud*/, const char *url0, uint64_t *size_out) {
+    if (!url0 || !*url0) { trace("mpv-open-url-vazia"); return nullptr; }
+    if (!strncmp(url0, "kicklive://", 11)) return kickLiveOpen(size_out);
+    const std::string urlEnc = kickEncodeUrl(url0);
+    const char *url = urlEnc.c_str();
+    { char tb[240]; snprintf(tb, sizeof tb, "mpv-open host=%s len=%zu%s vod=%d", kickUrlHost(url).c_str(), urlEnc.size(), urlEnc != url0 ? " (codificada)" : "", urlIsVodMedia(url) ? 1 : 0); trace(tb); }
+    if (!g_net.init()) { trace("mpv-open-rede-nao-iniciou"); return nullptr; }
     if (!urlIsVodMedia(url)) {                                   // canal ao vivo
         std::shared_ptr<LiveHttp> lh;
         {
@@ -638,23 +676,26 @@ static void *kickMpvOpen(void * /*ud*/, const char *url, uint64_t *size_out) {
     }
     auto *s = new KickMpvStream();
     s->url = url;
-    if (!g_net.openSession(s->sess, s->url)) { delete s; return nullptr; }
+    const std::string hostTag = kickUrlHost(url);
+    if (!g_net.openSession(s->sess, s->url)) { trace(("mpv-open-sessao-falhou " + hostTag + " (endereco recusado pelo PS4)").c_str()); delete s; return nullptr; }
     s->opened = true;
     std::string tip; int st = 0; uint64_t total = 0;
     bool got = g_net.getRange(s->sess, s->url, 0, kMpvChunk - 1, tip, st, &total);
+    { char tb[200]; snprintf(tb, sizeof tb, "mpv-open-1o-pedido got=%d http=%d bytes=%zu total=%llu ", got ? 1 : 0, st, tip.size(), (unsigned long long)total); trace((std::string(tb) + hostTag).c_str()); }
     // alguns paineis recusam Range: tenta GET simples se o Range falhou
     if (!got || (st != 206 && st != 200) || tip.empty()) {
         g_net.closeSession(s->sess); s->opened = false;
-        if (!g_net.openSession(s->sess, s->url)) { delete s; return nullptr; }
+        if (!g_net.openSession(s->sess, s->url)) { trace(("mpv-open-sessao2-falhou " + hostTag).c_str()); delete s; return nullptr; }
         s->opened = true;
         tip.clear(); st = 0; total = 0;
         // GET sem Range: le so o comeco (o getRange com from=0 ainda manda Range; se falhar de novo, desiste)
         got = g_net.getRange(s->sess, s->url, 0, 64 * 1024 - 1, tip, st, &total);
         if (!got || tip.empty() || (st != 206 && st != 200)) {
+            char tb[160]; snprintf(tb, sizeof tb, "mpv-open-falhou got=%d http=%d bytes=%zu ", got ? 1 : 0, st, tip.size()); trace((std::string(tb) + hostTag).c_str());
             g_net.closeSession(s->sess); delete s; return nullptr;
         }
     }
-    if (kickLooksLikeHtml(tip)) { g_net.closeSession(s->sess); delete s; return nullptr; }
+    if (kickLooksLikeHtml(tip)) { trace(("mpv-open-resposta-html (nao e video) " + hostTag).c_str()); g_net.closeSession(s->sess); delete s; return nullptr; }
     if (st == 200 && total == 0) total = tip.size();
     s->size = total;
     if (size_out) *size_out = total;
@@ -781,7 +822,7 @@ struct Ps4Platform : Platform {
     // Timeout curto (8 s): a consulta segura a trava de rede (httpMx) e nao pode atrapalhar capas e video.
     int httpGetCapped(const std::string &url, std::string &body, size_t maxBytes) override {
         int st = 0;
-        bool ok = g_net.get(url, body, st, maxBytes, nullptr, nullptr, 8);
+        bool ok = g_net.getPar(url, body, st, maxBytes, 10);
         return ok ? st : 0;
     }
     std::function<void(const std::string &)> busyFn;             // desenha um quadro antes de uma consulta que bloqueia (categoria, detalhes)
@@ -4739,7 +4780,7 @@ int main() {
             if (pressed & B_CIRCLE)   { ui.textKind = 0; mode = Mode::Menu; dirty = true; continue; }
             if (done) {
                 mode = Mode::Menu; dirty = true;
-                if (!kbd.text.empty() || ui.textKind == 2) { pf.pendingText = kbd.text; pf.hasPendingText = true; }
+                if (!kbd.text.empty() || ui.textKind == 2 || ui.textKind == 6 || ui.textKind == 7) { pf.pendingText = kbd.text; pf.hasPendingText = true; }
                 else ui.textKind = 0;
                 continue;
             }
@@ -5214,6 +5255,7 @@ int main() {
         }
         lap("direcional");
         if (mode == Mode::Menu && app.prefetchTick()) dirty = true;      // catalogo do painel chegando: a leitura pesada e feita na thread de rede; aqui so fatias de ~10 ms
+        if (mode == Mode::Menu && app.addonPrefetchTick()) dirty = true;   // categorias dos addons: varias ao mesmo tempo, preenchidas a cada quadro (<=12 ms)
         if (mode == Mode::Menu && ui.autoOpenTick()) dirty = true;      // painel Xtream: abre a categoria quando o cursor para nela
         lap("prefetch");
         if (pressed & B_L1)     { ui.handle(Input::PrevTab);  dirty = true; }
@@ -5315,7 +5357,8 @@ int main() {
         }
         if (pf.kbdRequested) {                    // X em "Digitar @streamer": abre o teclado na tela
             pf.kbdRequested = false;
-            kbd.open(ui.textInitial(), ui.textKind == 2 || ui.textKind == 5, ui.textKind == 3 ? 2 : (ui.textKind == 2 ? 1 : (ui.textKind == 5 ? 3 : 0)));
+            kbd.open(ui.textInitial(), ui.textKind == 2 || ui.textKind == 5 || ui.textKind == 6 || ui.textKind == 7,
+                     ui.textKind == 3 ? 2 : (ui.textKind == 2 ? 1 : (ui.textKind == 5 ? 3 : (ui.textKind == 6 ? 4 : (ui.textKind == 7 ? 5 : 0)))));
             mode = Mode::Kbd; dirty = true;
             continue;
         }
@@ -5326,7 +5369,7 @@ int main() {
                 ui.textKind = 0; dirty = true; continue;
             }
             if (ui.textKind == 2) app.say(typed.empty() ? "Removendo a lista M3U..." : "Baixando a lista M3U...");
-            else app.say("Buscando @" + kickSlug(typed) + " na Kick...");
+            else if (ui.textKind < 5) app.say("Buscando @" + kickSlug(typed) + " na Kick...");
             presentMenu();
             bool listLoad = ui.textKind == 2;
             if (listLoad) pf.saveSetting("bgload", typed.empty() ? "" : "1");     // download manual da lista tambem e protegido
