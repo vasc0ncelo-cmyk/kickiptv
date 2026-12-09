@@ -147,6 +147,25 @@ static bool isKickCdn(const std::string &url) {
     return url.find("kick.com") != std::string::npos || url.find("live-video.net") != std::string::npos || url.find("kick-") != std::string::npos;
 }
 
+// Cabecalhos extras do link de video atual (addons Stremio com behaviorHints.proxyHeaders: Referer, User-Agent, Origin...).
+// Valem so para as leituras do VIDEO (stream/Range/playlist HLS), nunca para as consultas de API; limpos a cada novo video.
+static std::mutex g_xhM;
+static std::string g_xhdrs;                          // "Nome: valor\n..."
+static void kickSetStreamHeaders(const std::string &h) { std::lock_guard<std::mutex> l(g_xhM); g_xhdrs = h; }
+static void applyXHeaders(int req, const std::string &url) {
+    std::string h;
+    { std::lock_guard<std::mutex> l(g_xhM); if (g_xhdrs.empty()) return; h = g_xhdrs; }
+    if (isKickCdn(url)) return;
+    size_t st = 0;
+    while (st < h.size()) {
+        size_t e = h.find('\n', st); if (e == std::string::npos) e = h.size();
+        std::string line = h.substr(st, e - st); st = e + 1;
+        size_t c = line.find(": ");
+        if (c == std::string::npos || c == 0) continue;
+        sceHttpAddRequestHeader(req, line.substr(0, c).c_str(), line.substr(c + 2).c_str(), 0);
+    }
+}
+
 struct NetClient {
     std::vector<std::string> *log = nullptr;
     bool ready = false, failed = false;
@@ -295,6 +314,7 @@ struct NetClient {
             int req = sceHttpCreateRequestWithURL(conn, 0 /*GET*/, url.c_str(), 0);
             if (req >= 0) {
                 sceHttpAddRequestHeader(req, "Accept", "*/*", 0);
+                applyXHeaders(req, url);
                 if (offset > 0) {
                     char rb[48]; snprintf(rb, sizeof rb, "bytes=%llu-", (unsigned long long)offset);
                     sceHttpAddRequestHeader(req, "Range", rb, 0);
@@ -389,6 +409,7 @@ struct NetClient {
                     sceHttpAddRequestHeader(req, "Referer", "https://kick.com/", 0);
                     sceHttpAddRequestHeader(req, "Origin", "https://kick.com", 0);
                 }
+                applyXHeaders(req, url);
                 if (sceHttpSendRequest(req, NULL, 0) >= 0) {
                     sceHttpGetStatusCode(req, &status);
                     std::vector<char> buf(64 * 1024);
@@ -428,6 +449,7 @@ struct NetClient {
             body.reserve(want);
             if (req >= 0) {
                 sceHttpAddRequestHeader(req, "Accept", "*/*", 0);
+                applyXHeaders(req, url);
                 char rb[64]; snprintf(rb, sizeof rb, "bytes=%llu-%llu", (unsigned long long)from, (unsigned long long)to);
                 sceHttpAddRequestHeader(req, "Range", rb, 0);
                 if (sceHttpSendRequest(req, NULL, 0) >= 0 && sceHttpGetStatusCode(req, &status) >= 0) {
@@ -2305,8 +2327,9 @@ struct Player {
             g_net.init();
             log.push_back("abrindo com libmpv (stream_cb/khttp)...");
             trace("mpv-tentando");
-            const bool kickLive = !kickSlug.empty() && url.find(".m3u8") != std::string::npos;
-            if (kickLive) { g_kickLiveUrl = url; log.push_back("Kick: resolucao/segmentos pelo alimentador HLS"); }
+            // Qualquer .m3u8 (Kick, canal de addon, filme HLS) passa pelo alimentador HLS: o mpv nao abre playlist por stream_cb.
+            const bool kickLive = url.find(".m3u8") != std::string::npos;
+            if (kickLive) { g_kickLiveUrl = url; log.push_back(kickSlug.empty() ? "HLS: resolucao/segmentos pelo alimentador" : "Kick: resolucao/segmentos pelo alimentador HLS"); }
             kickAbortAllIo();   // troca de midia: corta TODA leitura de rede da midia anterior (canal, Kick, VOD) antes de o mpv abrir a nova; o mpv_player::play confirma a parada e recria o render
             // Hardware (h264_videodec2) SO em live da Kick e canal ao vivo do IPTV; filme/serie/VOD: software.
             const bool hwLive = kickLive || (kickSlug.empty() && !urlIsVodMedia(url));
@@ -4180,7 +4203,7 @@ int main() {
         } catch (...) { return false; }
     };
 
-    ui.defaultUrl = defaultListUrl();         // a lista do app e fixa (defaultlist.hpp): sem "adicionar lista", so ATUALIZAR
+    // (lista padrao NAO e mais fixa: ela entra na lista de escolha da tela Fontes; da para digitar, trocar e remover listas)
     ui.loadSaved();                           // ultimo streamer e lista M3U guardados
     if (!g_prevStage.empty()) app.say("Aviso: da ultima vez o app parou no passo: " + g_prevStage);
 #ifdef __OPTIMIZE__
@@ -5395,13 +5418,16 @@ int main() {
                 if (okRes) {
                     for (size_t oi = 0; oi < opts.size(); oi++) {
                         trace(("player-addon-link " + std::to_string(oi + 1) + "/" + std::to_string(opts.size())).c_str());
+                        kickSetStreamHeaders(opts[oi].hdrs);       // cabecalhos que o link exige (vazio = nenhum)
                         player.start(opts[oi].url, title);
                         if (!player.failed || player.cancelled) break;
                     }
                 } else if (rerr == "Cancelado") { player.cancelled = true; }
                 else { player.failed = true; player.log.push_back(rerr); }
-            } else
-            player.start(url, title);
+            } else {
+                kickSetStreamHeaders(std::string());
+                player.start(url, title);
+            }
             player.quietWait = false; player.waitLabel.clear();   // so vale para esta abertura
             g_reconnectBg.clear(); g_reconnectBg.shrink_to_fit();
             if (player.cancelled) { player.cancelled = false; mode = Mode::Menu; dirty = true; trace("player-cancelado"); continue; }

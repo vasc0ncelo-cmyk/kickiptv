@@ -41,6 +41,7 @@ struct CatalogPage {
 
 struct StreamOpt {           // um link de video entregue por um addon
     std::string url, name, title, addon;
+    std::string hdrs;        // cabecalhos exigidos pelo link (behaviorHints.proxyHeaders.request): "Nome: valor\n..." (vazio = nenhum)
     int score = 0;           // maior = melhor (resolucao; versao de cinema/camera perde pontos)
 };
 struct Video {               // episodio (series)
@@ -279,16 +280,32 @@ inline bool parseStreams(const std::string &body, bool truncated, const std::str
         bool bad = false;
         for (unsigned char c : url) if (c <= 32 || c == 127) { bad = true; break; }
         if (bad) continue;
+        std::string hdrs;
         if (const Json *bh = e.get("behaviorHints"); bh && bh->isObj())
             if (const Json *ph = bh->get("proxyHeaders"); ph && ph->isObj())
-                if (const Json *rq = ph->get("request"); rq && rq->isObj() && !rq->obj.empty()) { if (skipped) (*skipped)++; continue; }
+                if (const Json *rq = ph->get("request"); rq && rq->isObj() && !rq->obj.empty()) {
+                    // Canais/filmes de varios addons so tocam com Referer/User-Agent/Origin proprios: o app agora envia esses cabecalhos.
+                    int nh = 0;
+                    for (const auto &kv : rq->obj) {
+                        if (nh >= 8 || kv.second.type != Json::Str) continue;
+                        const std::string hn = kv.first, hv = kv.second.s;
+                        if (hn.empty() || hn.size() > 40 || hv.size() > 600) continue;
+                        bool badh = false;
+                        for (unsigned char c : hn) if (c <= 32 || c == 127 || c == ':') { badh = true; break; }
+                        for (unsigned char c : hv) if (c < 32 || c == 127) { badh = true; break; }
+                        if (badh) continue;
+                        hdrs += hn + ": " + hv + "\n"; nh++;
+                    }
+                    if (hdrs.empty() && skipped) (*skipped)++;
+                }
         StreamOpt so;
-        so.url = url; so.addon = addonName;
+        so.url = url; so.addon = addonName; so.hdrs = hdrs;
         so.name = clean(e.str("name"), 80);
         so.title = clean(e.str("title"), 240); if (so.title.empty()) so.title = clean(e.str("description"), 240);
         so.score = scoreStream(so.name + " " + so.title + " " + url);
         out.push_back(std::move(so));
     }
+    if (out.empty() && n > 0) { err = std::to_string(n) + " link(s), mas nenhum direto (so torrent/YouTube/externo)"; return false; }
     return true;
 }
 

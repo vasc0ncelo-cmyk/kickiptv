@@ -679,6 +679,9 @@ bool boot() {
     mpv_set_option_string(g_mpv, "ytdl", "no");
     mpv_set_option_string(g_mpv, "osd-level", "0");
     mpv_set_option_string(g_mpv, "sid", "no");
+    // Arquivos com capa PNG embutida (ex.: "HDHub4u"): sem isto o mpv escolhia a capa como a faixa de video e o filme saia so com som.
+    mpv_set_option_string(g_mpv, "audio-display", "no");
+    mpv_set_option_string(g_mpv, "vid", "auto");
     mpv_set_option_string(g_mpv, "sub-auto", "no");
     mpv_set_option_string(g_mpv, "vo", "libmpv");
     mpv_set_option_string(g_mpv, "hwdec", "no");

@@ -60,6 +60,7 @@ inline void UI::openMovieDetail(const Entry &e, const std::string &category) {
     detailMeta.year = y; detailMeta.quality = q;
     if (!category.empty() && category != "Sem categoria" && category.size() <= 28) detailMeta.genres.push_back(category);
     app.movieMeta(e, detailMeta);                                  // sinopse/nota/generos/duracao do painel (se houver)
+    if (detailLogo.empty() && !detailMeta.poster.empty()) detailLogo = detailMeta.poster;   // a lista nao trouxe capa: usa a do addon
     if (metaLookup) metaLookup(detailTitle, false, detailMeta);
     lastBatchKey.clear();
     screen = Screen::Detail;
@@ -82,6 +83,7 @@ inline void UI::openSeriesDetail(const std::string &name, const std::string &cat
     detailMeta.year = y; detailMeta.quality = q;
     if (!category.empty() && category != "Sem categoria" && category.size() <= 28) detailMeta.genres.push_back(category);
     app.seriesMeta(name, detailMeta);
+    if (detailLogo.empty() && !detailMeta.poster.empty()) detailLogo = detailMeta.poster;
     if (metaLookup) metaLookup(detailTitle, true, detailMeta);
     detailFocus = detailEpisodes().empty() ? 0 : 2;          // como na imagem: foco no 1o episodio
     lastBatchKey.clear();

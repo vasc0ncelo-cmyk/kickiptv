@@ -421,17 +421,31 @@ struct App {
         return h * 60 + m;
     }
     static void addonFillMeta(const addons::Meta &m, DetailMeta &d) {
-        d.plot = dm::trimA(m.description); d.backdrop = m.background; d.rating = m.imdbRating;
+        d.plot = dm::trimA(m.description); d.backdrop = m.background; d.rating = m.imdbRating; d.poster = m.poster;
         d.runtimeMin = addonRuntimeMin(m.runtime); d.genres = m.genres;
         d.year = addonYear(m.releaseInfo);
     }
-    bool addonFetchMeta(const std::string &addonUrl, const std::string &type, const std::string &id, addons::Meta &out) {
-        addons::Info a;
-        if (!addonMgr.find(addonUrl, a)) return false;
+    bool addonFetchMetaOne(const addons::Info &a, const std::string &type, const std::string &id, addons::Meta &out, int waitMs) {
         std::string key, err;
         if (!addonSvc.requestMeta(a, type, id, key, err)) return false;
-        if (addonWait(key, "Carregando detalhes...", 9000) != addons::Ready) return false;
+        if (addonWait(key, "Carregando detalhes...", waitMs) != addons::Ready) return false;
         return addonSvc.metaGet(key, out, err) == addons::Ready;
+    }
+    // Detalhes (sinopse/capa): tenta o addon de origem; se ele nao tem o titulo (ou nao respondeu), tenta ate 2 outros addons que
+    // atendem o mesmo tipo/id (ex.: Cinemeta para ids "tt..."). Antes, um addon sem meta deixava o titulo sem descricao e sem capa.
+    bool addonFetchMeta(const std::string &addonUrl, const std::string &type, const std::string &id, addons::Meta &out) {
+        addons::Info a;
+        if (addonMgr.find(addonUrl, a) && addonFetchMetaOne(a, type, id, out, 9000)) return true;
+        int tries = 0;
+        for (auto &o : addonMgr.snapshot()) {
+            if (tries >= 2) break;
+            if (o.url == addonUrl || o.state != addons::Ready || !o.hasMeta) continue;
+            if (!o.types.empty() && std::find(o.types.begin(), o.types.end(), type) == o.types.end()) continue;
+            if (!addons::idHasPrefix(o.metaPrefixes, id)) continue;
+            tries++;
+            if (addonFetchMetaOne(o, type, id, out, 6000)) return true;
+        }
+        return false;
     }
     bool addonMovieMeta(const std::string &ref, DetailMeta &m) {
         const std::string key = "am:" + ref;
@@ -890,6 +904,7 @@ struct App {
     static void applyMeta(const DetailMeta &src, DetailMeta &dst) {
         if (!src.plot.empty()) dst.plot = src.plot;
         if (!src.backdrop.empty()) dst.backdrop = src.backdrop;
+        if (!src.poster.empty()) dst.poster = src.poster;
         if (!src.rating.empty()) dst.rating = src.rating;
         if (src.runtimeMin > 0) dst.runtimeMin = src.runtimeMin;
         if (!src.genres.empty()) dst.genres = src.genres;

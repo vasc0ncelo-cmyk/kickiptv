@@ -744,7 +744,6 @@ struct UI {
         kickFavs = kickapi::splitSlugs(app.pf.loadSetting("kickfav"));
         kickHist = kickapi::splitSlugs(app.pf.loadSetting("kickhist"));
         m3uUrl = app.pf.loadSetting("m3u");
-        if (!defaultUrl.empty()) m3uUrl = defaultUrl;       // lista fixa: ignora qualquer outra que tenha ficado guardada
         m3uLists.clear();
         { const std::string raw = app.pf.loadSetting("m3ulists"); size_t st = 0;      // uma URL por linha
           while (st <= raw.size()) {
@@ -755,6 +754,12 @@ struct UI {
               st = e + 1;
           } }
         if (!m3uUrl.empty() && defaultUrl.empty()) addSavedList(m3uUrl, false);
+        if (defaultUrl.empty() && app.pf.loadSetting("m3useed") != "1") {      // 1a vez: as listas do app entram na escolha (podem ser trocadas/removidas)
+            const auto d = defaultListUrls();
+            for (const auto &u : d) addSavedList(u, false);
+            if (m3uUrl.empty() && !d.empty()) m3uUrl = d.front();
+            saveLists(); app.pf.saveSetting("m3useed", "1");
+        }
         app.srcMode = app.pf.loadSetting("srcmode");
         if (app.srcMode != "iptv" && app.srcMode != "addons") app.srcMode = "addons";       // PADRAO: por addons (a lista IPTV so quando o usuario escolhe em Fontes)
     }
@@ -775,12 +780,8 @@ struct UI {
     bool hasSavedList() const { return !m3uUrl.empty(); }
     void loadSavedList() {
         std::vector<std::string> urls;
-        if (!m3uUrl.empty()) urls.push_back(m3uUrl);
-        for (const auto &u : defaultListUrls()) {
-            bool seen = false;
-            for (auto &x : urls) if (x == u) { seen = true; break; }
-            if (!seen) urls.push_back(u);
-        }
+        if (!m3uUrl.empty()) urls.push_back(m3uUrl);                  // a lista ESCOLHIDA: sem trocar por outra escondido
+        else for (const auto &u : defaultListUrls()) urls.push_back(u);
         for (size_t i = 0; i < urls.size(); i++) {
             if (i > 0) app.say("Painel falhou - tentando outro (" + std::to_string(i + 1) + "/" + std::to_string(urls.size()) + ")...");
             if (app.loadM3U(urls[i], false)) {
@@ -1320,11 +1321,25 @@ struct UI {
             app.say("Lista M3U removida");
             return;
         }
+        {   // atalho: "servidor usuario senha" (separados por espaco ou |) vira o link M3U do painel Xtream
+            std::vector<std::string> tk; std::string cur;
+            for (char c : url) { if (c == ' ' || c == '|' || c == '\t') { if (!cur.empty()) { tk.push_back(cur); cur.clear(); } } else cur += c; }
+            if (!cur.empty()) tk.push_back(cur);
+            if (tk.size() == 3 && url.find("get.php") == std::string::npos) {
+                std::string host = tk[0];
+                if (host.compare(0, 7, "http://") != 0 && host.compare(0, 8, "https://") != 0) host = "http://" + host;
+                while (!host.empty() && host.back() == '/') host.pop_back();
+                url = host + "/get.php?username=" + tk[1] + "&password=" + tk[2] + "&type=m3u_plus&output=ts";
+            }
+        }
         if (url.compare(0, 7, "http://") != 0 && url.compare(0, 8, "https://") != 0) url = "http://" + url;
+        const bool wasAddons = useAddons();
+        if (wasAddons) { app.srcMode = "iptv"; app.addonMode = false; app.addonResetSig(); }      // lista digitada = passa a usar a lista IPTV
         if (app.loadM3U(url)) {
             m3uUrl = url; app.pf.saveSetting("m3u", url); addSavedList(url);
+            if (wasAddons) app.pf.saveSetting("srcmode", "iptv");
             resetBrowse();
-        }
+        } else if (wasAddons) { app.srcMode = "addons"; app.addonResetSig(); }
     }
 
     // Todas as capas de filmes, series e canais (categoria por categoria). Chamar de novo enquanto baixa = cancela.
@@ -1498,7 +1513,7 @@ private:
         if (cursor[t] < scroll[t]) scroll[t] = cursor[t];
         if (cursor[t] >= scroll[t] + kRows) scroll[t] = cursor[t] - kRows + 1;
     }
-    void requestM3U() { textKind = 2; app.pf.requestText("Endereço da lista M3U"); }
+    void requestM3U() { textKind = 2; app.pf.requestText("Lista IPTV: link M3U  ou  servidor usuário senha"); }
     // Botao ATUALIZAR: baixa a lista de novo (painel Xtream: reconecta e atualiza as categorias).
     void requestReload() {
         if (m3uUrl.empty()) { app.say("Nenhuma lista configurada neste app"); return; }
@@ -1607,7 +1622,9 @@ private:
         case 2:
             if (r.idx >= 0 && r.idx < (int)m3uLists.size()) {
                 m3uUrl = m3uLists[r.idx]; app.pf.saveSetting("m3u", m3uUrl);
-                requestReload(); app.say("Lista escolhida - carregando...");
+                if (useAddons()) setSourceMode(false);                  // escolher uma lista IPTV liga o modo "Lista IPTV" (recarrega a lista)
+                else requestReload();
+                app.say("Lista escolhida - carregando...");
             }
             break;
         case 3: addingList = true; requestM3U(); break;
