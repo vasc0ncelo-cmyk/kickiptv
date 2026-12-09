@@ -367,6 +367,55 @@ struct App {
         say(c.name + ": " + std::to_string(c.size()) + " itens");
         return true;
     }
+    // Carrega em SEGUNDO PLANO (uma por vez, sem bloquear) as categorias dos addons que ainda nao foram abertas: antes o conteudo de cada
+    // categoria so aparecia depois de passar por ela. Chamar a cada ~250 ms no menu. true = entrou conteudo novo (redesenhar).
+    std::string addonPfKey_, addonPfSig_; int addonPfT_ = 0, addonPfIdx_ = -1;
+    std::unordered_set<std::string> addonPfTried_;
+    bool addonPrefetchTick() {
+        if (!addonMode || addonCats_.empty()) { addonPfKey_.clear(); return false; }
+        if (addonPfSig_ != addonSig_) { addonPfSig_ = addonSig_; addonPfKey_.clear(); addonPfTried_.clear(); }
+        auto vec = [&](int t) -> std::vector<Category> & { return t == 2 ? list.channelCats : t == 0 ? list.movieCats : list.seriesCats; };
+        auto tabOf = [](int t) { return t == 2 ? Tab::Channels : t == 0 ? Tab::Movies : Tab::Series; };
+        auto refIdx = [&](const Category &c) -> long { if (c.id.empty()) return -1; const bool ch = isAddonChanId(c.id); if (c.id.size() <= (ch ? 2u : 0u)) return -1; long ri = atol(c.id.c_str() + (ch ? 2 : 0)); return ri >= 0 && (size_t)ri < addonCats_.size() ? ri : -1; };
+        if (!addonPfKey_.empty()) {
+            const int st = addonSvc.state(addonPfKey_);
+            if (st == addons::Pending || st == addons::Loading) return false;
+            const std::string key = addonPfKey_; addonPfKey_.clear();
+            std::vector<Category> &cv = vec(addonPfT_);
+            if (addonPfIdx_ < 0 || addonPfIdx_ >= (int)cv.size()) return false;
+            Category &c = cv[addonPfIdx_];
+            if (st != addons::Ready || !c.unloaded()) return false;            // o usuario ja abriu esta categoria (ou falhou): nao duplica
+            const long ri = refIdx(c); if (ri < 0) return false;
+            addons::CatalogPage pg; std::string err; addons::Info a;
+            if (addonSvc.catalogGet(key, pg, err) != addons::Ready || !addonMgr.find(addonCats_[ri].addonUrl, a)) return false;
+            c.items.clear(); c.series.clear();
+            addonAddItems(tabOf(addonPfT_), a, pg.items, &c);
+            addonCats_[ri].nextSkip = pg.nextSkip; addonCats_[ri].more = pg.more;
+            c.loaded = true;
+            return true;
+        }
+        for (int t : {0, 1, 2}) {
+            std::vector<Category> &cv = vec(t);
+            for (int i = 0; i < (int)cv.size(); i++) {
+                Category &c = cv[i];
+                if (!c.unloaded() || (t == 2 && !isAddonChanId(c.id))) continue;
+                const std::string tk = std::to_string(t) + ":" + std::to_string(i);
+                if (addonPfTried_.count(tk)) continue;
+                addonPfTried_.insert(tk);
+                const long ri = refIdx(c); if (ri < 0) continue;
+                const AddonCatRef &ref = addonCats_[ri];
+                addons::Info a; if (!addonMgr.find(ref.addonUrl, a)) continue;
+                const addons::Catalog *cat = nullptr;
+                for (auto &k : a.catalogs) if (k.type == ref.type && k.id == ref.id) { cat = &k; break; }
+                if (!cat) continue;
+                std::string key, err;
+                if (!addonSvc.requestCatalog(a, *cat, "", 0, key, err, ref.genre)) continue;
+                addonPfKey_ = key; addonPfT_ = t; addonPfIdx_ = i;
+                return false;
+            }
+        }
+        return false;
+    }
     // Chegou ao fim da lista: abre a proxima pagina do catalogo (paginacao do Stremio). true = entraram itens novos.
     bool addonMore(Tab t, const std::string &catId) {
         if (!addonMode || (t != Tab::Movies && t != Tab::Series) || catId.empty()) return false;
@@ -493,17 +542,24 @@ struct App {
 
     // ---- video: troca "stremio:filme/ID" (ou "stremio:series/ID:T:E") pelos links diretos dos addons de stream, do melhor ao pior.
     // tick (opcional): chamado enquanto espera (desenhar o "aguarde" e ler o cancelar); true = o usuario cancelou.
+    std::unordered_set<std::string> addonDirectOk_, addonTorrentOnly_;   // aprendido na sessao: quem ja entregou link direto / so tinha torrent
     bool addonResolve(const std::string &ref, std::vector<addons::StreamOpt> &out, std::string &err, const std::function<bool()> &tick = nullptr) {
         out.clear();
         const size_t sl = ref.find('/');
         if (!urlIsStremioRef(ref) || sl == std::string::npos || sl <= 8) { err = "endereco do titulo invalido"; return false; }
         const std::string type = ref.substr(8, sl - 8), id = ref.substr(sl + 1);
-        std::vector<std::string> keys;
+        std::vector<std::string> keys, keyAddon;
         std::string firstErr;
-        for (auto &a : addonMgr.snapshot()) {
-            if (a.state != addons::Ready || keys.size() >= 5) continue;
-            std::string k, e;
-            if (addons::streamServes(a, type, id)) { if (addonSvc.requestStream(a, type, id, k, e)) keys.push_back(k); }
+        {   // Ordem: addons que ja deram link direto, depois os desconhecidos, por ultimo os que so tinham torrent. Antes eram so os 5 primeiros da
+            // lista: 5 addons de torrent ocupavam todas as vagas e os addons de link direto nem eram consultados ("nao consigo assistir nada").
+            std::vector<addons::Info> ord = addonMgr.snapshot();
+            auto rank = [&](const addons::Info &a) { return addonDirectOk_.count(a.url) ? 0 : addonTorrentOnly_.count(a.url) ? 2 : 1; };
+            std::stable_sort(ord.begin(), ord.end(), [&](const addons::Info &x, const addons::Info &y) { return rank(x) < rank(y); });
+            for (auto &a : ord) {
+                if (a.state != addons::Ready || keys.size() >= 9) continue;
+                std::string k, e;
+                if (addons::streamServes(a, type, id)) { if (addonSvc.requestStream(a, type, id, k, e)) { keys.push_back(k); keyAddon.push_back(a.url); } }
+            }
         }
         if (keys.empty()) { err = "Nenhum addon de stream instalado para este titulo"; return false; }
         const auto t0 = std::chrono::steady_clock::now();
@@ -527,10 +583,21 @@ struct App {
             if (!tick) pf.busy("Buscando links de video...");
             std::this_thread::sleep_for(std::chrono::milliseconds(60));
         }
-        if (got.empty()) {                                                                  // pode ter chegado no ultimo instante
-            for (auto &k : keys) { std::vector<addons::StreamOpt> s; std::string e; int st = addonSvc.streamGet(k, s, e); if (st == addons::Ready) for (auto &x : s) got.push_back(std::move(x)); else if (st == addons::Failed && firstErr.empty()) firstErr = e; }
+        int torrentOnly = 0;
+        got.clear();
+        for (size_t ki = 0; ki < keys.size(); ki++) {                                       // recolhe tudo (pode ter chegado no ultimo instante) e aprende quem serve link direto
+            std::vector<addons::StreamOpt> s; std::string e; int st = addonSvc.streamGet(keys[ki], s, e);
+            if (st == addons::Ready && !s.empty()) { addonDirectOk_.insert(keyAddon[ki]); addonTorrentOnly_.erase(keyAddon[ki]); for (auto &x : s) got.push_back(std::move(x)); }
+            else if (st == addons::Failed) {
+                if (e.find("nenhum direto") != std::string::npos) { torrentOnly++; addonTorrentOnly_.insert(keyAddon[ki]); }
+                else if (firstErr.empty()) firstErr = e;
+            }
         }
-        if (got.empty()) { err = firstErr.empty() ? "Nenhum link direto (HTTP) encontrado nos addons" : "Nenhum link: " + firstErr; return false; }
+        if (got.empty()) {
+            if (torrentOnly > 0 && torrentOnly >= (int)keys.size() / 2) err = "Os addons so entregam TORRENT (sem link direto). Adicione um addon de links diretos (HTTP) ou use um Torrentio com Real-Debrid";
+            else err = firstErr.empty() ? "Nenhum link direto (HTTP) encontrado nos addons" : "Nenhum link: " + firstErr;
+            return false;
+        }
         std::stable_sort(got.begin(), got.end(), [](const addons::StreamOpt &x, const addons::StreamOpt &y) { return x.score > y.score; });
         std::unordered_set<std::string> seenUrl;
         for (auto &x : got) { if (out.size() >= 6) break; if (seenUrl.insert(x.url).second) { if (type != "tv") urlMarkVod(x.url); out.push_back(x); } }   // canal (tv) NAO e filme: toca ao vivo

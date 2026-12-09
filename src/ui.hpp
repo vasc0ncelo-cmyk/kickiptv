@@ -665,6 +665,7 @@ struct UI {
             level = 0; inItems = false; searchQ.clear(); searchHits.clear(); curSeries.clear();
             recSig.clear(); if (tab == Tab::Movies || tab == Tab::Series) { refreshRecents(); wantAutoOpen(); }
         }
+        if (app.addonPrefetchTick()) addonChg = true;        // categorias dos addons chegando em segundo plano
         if (screen != Screen::Home) return addonChg;
         const int v = heroInfoVer_; const size_t n = hero.size();
         heroRebuild(); heroApplyInfo();

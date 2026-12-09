@@ -4448,9 +4448,10 @@ int main() {
             if (!wasSafe) { g_safeM3U = true; pf.saveSetting("safem3u", "1"); trace("modo-seguro-ligado"); }
             else skipAuto = true;
         }
-        if (ui.hasSavedList() && skipAuto) {
+        const bool listWanted = ui.hasSavedList() && !ui.useAddons();     // fonte "Addons": a lista IPTV so carrega quando voce escolhe "Lista IPTV" em Fontes
+        if (listWanted && skipAuto) {
             app.say("A lista M3U fechou o app na ultima vez - abra LISTA M3U e aperte X.");
-        } else if (ui.hasSavedList()) {
+        } else if (listWanted) {
             // Abre o app e carrega a lista SALVA em segundo plano (le o arquivo guardado no console: nao baixa nada).
             // So baixa da rede se nao houver copia salva desta lista. Se o app cair nisso, a proxima abertura nao repete (protecao acima).
             (void)startLoader;                       // (a carga em thread no inicio fica desligada: o app tem que abrir sempre)
