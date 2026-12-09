@@ -744,6 +744,7 @@ struct UI {
         kickFavs = kickapi::splitSlugs(app.pf.loadSetting("kickfav"));
         kickHist = kickapi::splitSlugs(app.pf.loadSetting("kickhist"));
         m3uUrl = app.pf.loadSetting("m3u");
+        if (!defaultUrl.empty()) m3uUrl = defaultUrl;       // lista fixa (so se a plataforma preencher defaultUrl; o app nao preenche mais)
         m3uLists.clear();
         { const std::string raw = app.pf.loadSetting("m3ulists"); size_t st = 0;      // uma URL por linha
           while (st <= raw.size()) {
@@ -1513,7 +1514,7 @@ private:
         if (cursor[t] < scroll[t]) scroll[t] = cursor[t];
         if (cursor[t] >= scroll[t] + kRows) scroll[t] = cursor[t] - kRows + 1;
     }
-    void requestM3U() { textKind = 2; app.pf.requestText("Lista IPTV: link M3U  ou  servidor usuário senha"); }
+    void requestM3U() { textKind = 2; app.pf.requestText("Endereço da lista M3U"); }
     // Botao ATUALIZAR: baixa a lista de novo (painel Xtream: reconecta e atualiza as categorias).
     void requestReload() {
         if (m3uUrl.empty()) { app.say("Nenhuma lista configurada neste app"); return; }
