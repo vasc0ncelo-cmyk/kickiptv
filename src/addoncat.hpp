@@ -21,7 +21,8 @@ static const size_t kMaxVideos = 2000;                 // episodios guardados po
 static const size_t kMaxCachedCatalogs = 8;            // paginas de catalogo na memoria
 static const size_t kMaxCachedMetas = 6;
 static const size_t kMaxStreamBody = 256 * 1024;       // resposta de /stream
-static const size_t kMaxStreams = 40;                  // links guardados por addon
+static const size_t kMaxStreams = 40;
+static const size_t kMaxTorrents = 24;                // torrents guardados por addon (Torrentio manda ~500)                  // links guardados por addon
 static const size_t kMaxStreamUrl = 2000;              // links de debrid com token passam de 500 caracteres
 static const size_t kMaxCachedStreams = 8;
 static const size_t kMaxQueue = 6;                     // pedidos esperando (o mais antigo sai quando chega um novo: vale o que a tela quer agora)
@@ -41,6 +42,11 @@ struct CatalogPage {
 
 struct StreamOpt {           // um link de video entregue por um addon
     std::string url, name, title, addon;
+    bool torrent = false;    // link de TORRENT (sem url): so toca depois de convertido em HTTP (Real-Debrid ou servidor de torrent)
+    std::string infoHash;    // 40 hex (minusculo)
+    std::string trackers;    // trackers do torrent, um por linha
+    int fileIdx = -1;        // arquivo dentro do torrent (-1 = nao informado)
+    int seeders = 0;
     std::string hdrs;        // cabecalhos exigidos pelo link (behaviorHints.proxyHeaders.request): "Nome: valor\n..." (vazio = nenhum)
     int score = 0;           // maior = melhor (resolucao; versao de cinema/camera perde pontos)
 };
@@ -271,11 +277,42 @@ inline bool parseStreams(const std::string &body, bool truncated, const std::str
     size_t n = ss->arr.size();
     if (!ok && n > 0) n--;
     out.clear();
-    for (size_t i = 0; i < n && out.size() < kMaxStreams; i++) {
+    size_t nDirect = 0, nTor = 0;
+    for (size_t i = 0; i < n && (nDirect < kMaxStreams || nTor < kMaxTorrents); i++) {
         const Json &e = ss->arr[i];
         if (!e.isObj()) continue;
         const std::string url = e.str("url");
-        if (url.empty() || url.size() > kMaxStreamUrl) continue;                       // torrent (infoHash), YouTube, link externo: sem "url"
+        if (url.empty()) {                                                             // torrent: so tem infoHash (+ sources/fileIdx)
+            if (nTor >= kMaxTorrents) continue;
+            std::string ih = lower(e.str("infoHash"));
+            bool hex = ih.size() == 40;
+            for (char c : ih) if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) hex = false;
+            if (!hex) continue;
+            StreamOpt so;
+            so.torrent = true; so.infoHash = ih; so.addon = addonName;
+            so.fileIdx = (int)e.num("fileIdx", -1);
+            so.name = clean(e.str("name"), 80);
+            so.title = clean(e.str("title"), 240); if (so.title.empty()) so.title = clean(e.str("description"), 240);
+            if (const Json *src = e.get("sources"); src && src->isArr()) {
+                int nt = 0;
+                for (const auto &t : src->arr) {
+                    if (nt >= 8 || t.type != Json::Str) continue;
+                    if (t.s.compare(0, 8, "tracker:") != 0) continue;
+                    const std::string tu = t.s.substr(8);
+                    bool bad = tu.empty() || tu.size() > 200;
+                    for (unsigned char c : tu) if (c <= 32 || c == 127) bad = true;
+                    if (!bad) { so.trackers += tu + "\n"; nt++; }
+                }
+            }
+            const size_t pp = so.title.find("\xF0\x9F\x91\xA4");                       // "👤 123" = quantos compartilham
+            if (pp != std::string::npos) { size_t q = pp + 4; while (q < so.title.size() && so.title[q] == ' ') q++; int sd = 0; while (q < so.title.size() && so.title[q] >= '0' && so.title[q] <= '9' && sd < 100000) sd = sd * 10 + (so.title[q++] - '0'); so.seeders = sd; }
+            so.score = scoreStream(so.name + " " + so.title) + (so.seeders > 50 ? 10 : so.seeders / 5);
+            if (so.seeders == 0 && pp != std::string::npos) so.score -= 15;            // sem ninguem compartilhando: so por ultimo
+            out.push_back(std::move(so)); nTor++;
+            continue;
+        }
+        if (nDirect >= kMaxStreams) continue;
+        if (url.size() > kMaxStreamUrl) continue;
         if (url.compare(0, 7, "http://") != 0 && url.compare(0, 8, "https://") != 0) continue;
         bool bad = false;
         for (unsigned char c : url) if (c <= 32 || c == 127) { bad = true; break; }
@@ -303,7 +340,7 @@ inline bool parseStreams(const std::string &body, bool truncated, const std::str
         so.name = clean(e.str("name"), 80);
         so.title = clean(e.str("title"), 240); if (so.title.empty()) so.title = clean(e.str("description"), 240);
         so.score = scoreStream(so.name + " " + so.title + " " + url);
-        out.push_back(std::move(so));
+        out.push_back(std::move(so)); nDirect++;
     }
     if (out.empty() && n > 0) { err = std::to_string(n) + " link(s), mas nenhum direto (so torrent/YouTube/externo)"; return false; }
     return true;

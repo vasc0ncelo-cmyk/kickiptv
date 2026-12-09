@@ -3,6 +3,7 @@
 #include <ctime>
 // Logica do app independente de plataforma (testavel no PC).
 #include "addoncat.hpp"
+#include "torrent2http.hpp"
 #include "addons.hpp"
 #include "kick.hpp"
 #include "kickapi.hpp"
@@ -572,7 +573,8 @@ struct App {
             if (v != seen) {
                 seen = v; got.clear();
                 for (auto &k : keys) { std::vector<addons::StreamOpt> s; std::string e; if (addonSvc.streamGet(k, s, e) == addons::Ready) for (auto &x : s) got.push_back(std::move(x)); }
-                if (!got.empty() && !haveFirst) { haveFirst = true; firstOk = std::chrono::steady_clock::now(); }
+                bool anyDirect = false; for (auto &x : got) if (!x.torrent) { anyDirect = true; break; }      // torrent sozinho nao encerra a espera: os addons de link direto ainda podem chegar
+                if (anyDirect && !haveFirst) { haveFirst = true; firstOk = std::chrono::steady_clock::now(); }
             }
             int pending = 0;
             for (auto &k : keys) { int st = addonSvc.state(k); if (st == addons::Pending || st == addons::Loading) pending++; }
@@ -583,25 +585,84 @@ struct App {
             if (!tick) pf.busy("Buscando links de video...");
             std::this_thread::sleep_for(std::chrono::milliseconds(60));
         }
-        int torrentOnly = 0;
         got.clear();
         for (size_t ki = 0; ki < keys.size(); ki++) {                                       // recolhe tudo (pode ter chegado no ultimo instante) e aprende quem serve link direto
             std::vector<addons::StreamOpt> s; std::string e; int st = addonSvc.streamGet(keys[ki], s, e);
-            if (st == addons::Ready && !s.empty()) { addonDirectOk_.insert(keyAddon[ki]); addonTorrentOnly_.erase(keyAddon[ki]); for (auto &x : s) got.push_back(std::move(x)); }
-            else if (st == addons::Failed) {
-                if (e.find("nenhum direto") != std::string::npos) { torrentOnly++; addonTorrentOnly_.insert(keyAddon[ki]); }
-                else if (firstErr.empty()) firstErr = e;
-            }
+            if (st == addons::Ready && !s.empty()) {
+                bool anyD = false; for (auto &x : s) if (!x.torrent) anyD = true;
+                if (anyD) { addonDirectOk_.insert(keyAddon[ki]); addonTorrentOnly_.erase(keyAddon[ki]); } else addonTorrentOnly_.insert(keyAddon[ki]);
+                for (auto &x : s) got.push_back(std::move(x));
+            } else if (st == addons::Failed && firstErr.empty()) firstErr = e;
         }
-        if (got.empty()) {
-            if (torrentOnly > 0 && torrentOnly >= (int)keys.size() / 2) err = "Os addons so entregam TORRENT (sem link direto). Adicione um addon de links diretos (HTTP) ou use um Torrentio com Real-Debrid";
-            else err = firstErr.empty() ? "Nenhum link direto (HTTP) encontrado nos addons" : "Nenhum link: " + firstErr;
+        std::vector<addons::StreamOpt> direct, tors;
+        for (auto &x : got) (x.torrent ? tors : direct).push_back(std::move(x));
+        if (direct.empty() && tors.empty()) { err = firstErr.empty() ? "Nenhum link encontrado nos addons" : "Nenhum link: " + firstErr; return false; }
+        auto byScore = [](const addons::StreamOpt &x, const addons::StreamOpt &y) { return x.score > y.score; };
+        std::stable_sort(direct.begin(), direct.end(), byScore);
+        std::unordered_set<std::string> seenUrl;
+        for (auto &x : direct) { if (out.size() >= 6) break; if (seenUrl.insert(x.url).second) { if (type != "tv") urlMarkVod(x.url); out.push_back(x); } }   // canal (tv) NAO e filme: toca ao vivo
+        if (!out.empty()) return true;
+        // So ha torrent: converte em HTTP (Real-Debrid e/ou servidor de torrent na rede local)
+        loadTorrentCfg();
+        if (rdToken_.empty() && torrentServer_.empty()) {
+            err = "Este titulo so tem TORRENT. Em FONTES > TORRENT configure o Real-Debrid ou um servidor de torrent";
             return false;
         }
-        std::stable_sort(got.begin(), got.end(), [](const addons::StreamOpt &x, const addons::StreamOpt &y) { return x.score > y.score; });
-        std::unordered_set<std::string> seenUrl;
-        for (auto &x : got) { if (out.size() >= 6) break; if (seenUrl.insert(x.url).second) { if (type != "tv") urlMarkVod(x.url); out.push_back(x); } }   // canal (tv) NAO e filme: toca ao vivo
+        std::stable_sort(tors.begin(), tors.end(), byScore);
+        std::string lastErr;
+        if (!rdToken_.empty()) {
+            const std::string auth = "Bearer " + rdToken_;
+            t2h::Api api = [this, auth](bool post, const std::string &u, const std::string &body, std::string &o, int &st) {
+                return pf.httpApi(post ? "POST" : "GET", u, auth, body, o, st);
+            };
+            int tried = 0;
+            for (auto &c : tors) {
+                if (tried >= 4) break;
+                if (tick && tick()) { err = "Cancelado"; return false; }
+                tried++;
+                if (!tick) pf.busy("Convertendo torrent (Real-Debrid)...");
+                std::string url, e;
+                if (t2h::rdResolve(api, c, tick, url, e)) {
+                    addons::StreamOpt o = c; o.torrent = false; o.url = url; o.name = "Real-Debrid " + c.name;
+                    if (type != "tv") urlMarkVod(o.url);
+                    out.push_back(o);
+                    break;
+                }
+                lastErr = e;
+                if (e.find("invalido") != std::string::npos) break;                // token ruim: nao adianta tentar os outros
+            }
+        }
+        if (!torrentServer_.empty()) {
+            int n = 0;
+            for (auto &c : tors) {
+                if (n >= 2) break;
+                addons::StreamOpt o = c; o.torrent = false; o.url = t2h::serverUrl(torrentServer_, c); o.name = "Servidor " + c.name;
+                if (type != "tv") urlMarkVod(o.url);
+                out.push_back(o); n++;
+            }
+        }
+        if (out.empty()) { err = lastErr.empty() ? "Nao consegui converter o torrent em HTTP" : lastErr; return false; }
         return true;
+    }
+
+    // Torrent -> HTTP (configuracao guardada: token do Real-Debrid e/ou endereco do servidor de torrent)
+    std::string rdToken_, torrentServer_; bool torrentCfgLoaded_ = false;
+    void loadTorrentCfg() { if (torrentCfgLoaded_) return; torrentCfgLoaded_ = true; rdToken_ = pf.loadSetting("rdtoken"); torrentServer_ = pf.loadSetting("tserver"); }
+    const std::string &rdToken() { loadTorrentCfg(); return rdToken_; }
+    const std::string &torrentServer() { loadTorrentCfg(); return torrentServer_; }
+    void setRdToken(const std::string &raw) {
+        loadTorrentCfg();
+        std::string t; for (unsigned char c : raw) if (c > 32 && c < 127) t += (char)c;           // token: so caracteres visiveis
+        if (t.size() > 200) t.resize(200);
+        rdToken_ = t; pf.saveSetting("rdtoken", t);
+        say(t.empty() ? "Real-Debrid removido" : "Real-Debrid salvo");
+    }
+    void setTorrentServer(const std::string &raw) {
+        loadTorrentCfg();
+        const std::string t = raw.find_first_not_of(" \t\r\n") == std::string::npos ? std::string() : t2h::normServer(raw);
+        if (t.empty() && raw.find_first_not_of(" \t\r\n") != std::string::npos) { say("Endereco do servidor invalido"); return; }
+        torrentServer_ = t; pf.saveSetting("tserver", t);
+        say(t.empty() ? "Servidor de torrent removido" : "Servidor de torrent salvo: " + t);
     }
 
     bool addonMeta(size_t addonIdx, const std::string &type, const std::string &id, std::string &key) {
