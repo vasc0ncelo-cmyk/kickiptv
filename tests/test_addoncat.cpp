@@ -152,7 +152,7 @@ int main() {
         assert(sv.catalogGet(k3, p, err) == Ready && p.items.size() == 2 && p.items[0].id == "tt900");
         assert(sv.metaGet(km, m, err) == Ready && m.name == "Um");
         assert(sv.metaGet(k1, m, err) == -1 && sv.catalogGet(km, p, err) == -1);              // chave de outra especie
-        assert(net.maxCur == 1);                                                              // uma consulta de cada vez
+        assert(net.maxCur >= 1 && net.maxCur <= kWorkers);                                      // no maximo kWorkers consultas ao mesmo tempo
         assert(net.lastCap == kMaxCatalogBody || net.lastCap == kMaxMetaBody);
         // guardado: pedir de novo nao baixa de novo
         size_t before = net.calls(); std::string again;
@@ -205,7 +205,7 @@ int main() {
         std::vector<std::string> ks;
         for (int i = 0; i < 20; i++) { net2.srv[B + "/meta/movie/tt" + std::to_string(i) + ".json"] = {200, "{\"meta\":{\"id\":\"x\"}}"}; s2.requestMeta(a, "movie", "tt" + std::to_string(i), k, err2); ks.push_back(k); }
         assert(waitFor([&] { return done(s2, ks.back()); }, 3000));
-        assert(s2.cached() <= kMaxQueue + 1);
+        assert(s2.cached() <= kMaxQueue + kWorkers + 1);
         s2.stop(3); sv.stop(1);
     }
     {   // resposta acima do limite: corpo cortado entra so com o que veio inteiro
