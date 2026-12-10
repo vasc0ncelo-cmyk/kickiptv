@@ -5043,7 +5043,19 @@ int main() {
                     player.mpvGot = true; player.hudUntil = tn + 8; gotFrame = true;
                     player.lastPtsMs = (int64_t)(st.positionSec * 1000.0);
                     trace("mpv-1o-quadro");
-                } else if (tn - lastW > 0.12) { lastW = tn; presentWait(); }
+                } else if (tn - lastW > 0.12) {
+                    lastW = tn;
+                    // o som ja toca (posicao andando) mas nenhum quadro de video chegou: diz isso na tela e no log (antes ficava so "Abrindo o video...")
+                    static double noFrSince = 0; static bool noFrLogged = false;
+                    if (st.positionSec > 1.0) {
+                        if (noFrSince == 0) noFrSince = tn;
+                        if (tn - noFrSince > 6.0) {
+                            player.waitNote = "O som ja toca, mas o video nao desenha (formato pesado demais para o PS4?)  -  O volta";
+                            if (!noFrLogged) { noFrLogged = true; char tb[120]; snprintf(tb, sizeof tb, "mpv-sem-quadro pos=%.1f buf=%d%% (veja as linhas [kick-hw] carregado acima)", st.positionSec, st.bufferPct); trace(tb); }
+                        }
+                    } else { noFrSince = 0; noFrLogged = false; }
+                    presentWait();
+                }
                 else sceKernelUsleep(4000);
                 if (!player.mpvGot) continue;
                 if (player.hudActive() || tn < player.toastUntil) player.overlay(r);
