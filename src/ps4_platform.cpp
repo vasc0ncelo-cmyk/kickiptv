@@ -2204,6 +2204,7 @@ struct Player {
     int bufPct = 0;                        // enchimento durante a pausa automatica (0-100)
     uint64_t bufAheadMs = 0;               // quanto do filme ja esta baixado a frente do ponto atual (barra cinza clara)
     bool bufKnown = false;
+    bool waitFirstFrame = false;           // link de addon: so conta como aberto quando o 1o quadro de video chega
     bool quietWait = false;                // true = nao mostra o cartao de diagnostico ao conectar (qualidade/reconexao)
     std::string waitLabel;                 // texto do spinner: "Proximo episodio..." etc. Vazio = padrao
     uint64_t lastPtsMs = 0;                // posicao atual (ms) do ultimo quadro
@@ -2418,6 +2419,27 @@ struct Player {
                 active = true;
                 isVod = kickSlug.empty() && urlIsVodMedia(url);          // canal ao vivo (.ts/.m3u8/sem extensao): sem pausa, seek nem barra de tempo
                 log.push_back("player: libmpv OK");
+                if (waitFirstFrame && isVod) {
+                    // Link de addon: so vale como "abriu" quando o 1o quadro de VIDEO aparece. Antes ficava preso em "Abrindo o video" so com som
+                    // (servidor lento no meio do arquivo, faixa de video nao selecionada...) e os outros links nunca eram tentados.
+                    static std::vector<uint8_t> scratch;
+                    try { scratch.resize((size_t)1280 * 720 * 4); } catch (...) { scratch.clear(); }
+                    const double t0 = nowSec(); bool got = scratch.empty();
+                    while (!got && nowSec() - t0 < 20.0) {
+                        if (cancelCb && cancelCb()) { cancelled = true; break; }
+                        if (mpv_player::renderToBgra(scratch.data(), 1280, 720, 1280 * 4, true)) { got = true; break; }
+                        if (mpv_player::status().failed) break;
+                        presentCb(); sceKernelUsleep(80000);
+                    }
+                    if (cancelCb && cancelCb()) cancelled = true;
+                    if (!got) {
+                        trace(cancelled ? "mpv-cancelado-antes-do-quadro" : "mpv-sem-quadro-na-abertura: tentando o proximo link");
+                        try { mpv_player::stop(); } catch (...) {}
+                        useMpv = false; active = false; failed = true;
+                        log.push_back("sem imagem neste link");
+                        return false;
+                    }
+                }
                 return true;
             }
             std::string e = mpv_player::status().error;
@@ -5514,7 +5536,9 @@ int main() {
                             if (badHosts.count(hk)) continue;
                             trace(("player-addon-link " + std::to_string(oi + 1) + "/" + std::to_string(opts.size())).c_str());
                             kickSetStreamHeaders(opts[oi].hdrs);       // cabecalhos que o link exige (vazio = nenhum)
+                            player.waitFirstFrame = true;
                             player.start(opts[oi].url, title);
+                            player.waitFirstFrame = false;
                             if (!player.failed || player.cancelled) break;
                             badHosts.insert(hk); app.addonNoteBadHost(opts[oi].url);
                         }
