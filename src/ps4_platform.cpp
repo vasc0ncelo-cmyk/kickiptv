@@ -53,6 +53,7 @@
 #include "texpool.hpp"
 #include "tmdbkey.hpp"
 #include "livebuf.hpp"
+#include "torrent.hpp"
 #include <orbis/libkernel.h>
 #include <orbis/VideoOut.h>
 #include <orbis/UserService.h>
@@ -73,6 +74,19 @@ extern "C" {
 int sceSysmoduleLoadModuleInternal(uint32_t id);
 int sceNetInit(void);
 int sceNetPoolCreate(const char *name, int size, int flags);
+// Sockets crus (cliente torrent embutido). Prototipos proprios: o app nao inclui os headers de rede do toolchain.
+int sceNetSocket(const char *name, int domain, int type, int protocol);
+int sceNetConnect(int s, const void *addr, unsigned int addrlen);
+int sceNetSend(int s, const void *buf, size_t len, int flags);
+int sceNetRecv(int s, void *buf, size_t len, int flags);
+int sceNetSendto(int s, const void *buf, size_t len, int flags, const void *to, unsigned int tolen);
+int sceNetRecvfrom(int s, void *buf, size_t len, int flags, void *from, unsigned int *fromlen);
+int sceNetSocketClose(int s);
+int sceNetShutdown(int s, int how);
+int sceNetSetsockopt(int s, int level, int optname, const void *optval, unsigned int optlen);
+int sceNetResolverCreate(const char *name, int memid, int flags);
+int sceNetResolverStartNtoa(int rid, const char *hostname, void *addr, int timeout, int retry, int flags);
+int sceNetResolverDestroy(int rid);
 int sceSslInit(size_t poolSize);
 int sceHttpInit(int libnetMemId, int libsslCtxId, size_t poolSize);
 int sceHttpCreateTemplate(int libhttpCtxId, const char *userAgent, int httpVer, int isAutoProxyConf);
@@ -168,6 +182,7 @@ static void applyXHeaders(int req, const std::string &url) {
     }
 }
 
+static int g_netPoolId = -1;      // pool do sceNet (resolvedor de nomes do cliente torrent)
 struct NetClient {
     std::vector<std::string> *log = nullptr;
     bool ready = false, failed = false;
@@ -188,7 +203,7 @@ struct NetClient {
         const char *names[4] = {"Net", "NetCtl", "Http", "Ssl"};
         for (int i = 0; i < 4; i++) L(std::string("carregar modulo ") + names[i] + ": " + hex(sceSysmoduleLoadModuleInternal(ids[i])));
         int rc = sceNetInit();                         L("sceNetInit: " + hex(rc));
-        int netMem = sceNetPoolCreate("kickiptv", 512 * 1024, 0); L("sceNetPoolCreate: " + hex(netMem));   // pools maiores: varias conexoes HTTPS ao mesmo tempo (capas + video)
+        int netMem = sceNetPoolCreate("kickiptv", 512 * 1024, 0); L("sceNetPoolCreate: " + hex(netMem)); g_netPoolId = netMem;   // pools maiores: varias conexoes HTTPS ao mesmo tempo (capas + video)
         int ssl = sceSslInit(1024 * 1024);             L("sceSslInit: " + hex(ssl));
         httpCtx = sceHttpInit(netMem, ssl, 1024 * 1024); L("sceHttpInit: " + hex(httpCtx));
         if (httpCtx < 0) return false;
@@ -549,6 +564,7 @@ struct KickMpvStream {
     uint64_t abs = 0;          // posicao propria no StreamBuf do alimentador
     std::shared_ptr<struct LiveHttp> lh;   // canal ao vivo (MPEG-TS cru): conexao continua, sem tamanho e sem seek
     std::atomic<bool> cancelled{false};    // o mpv pediu para abortar: a leitura bloqueada volta na hora
+    std::shared_ptr<bt::Torrent> tor;      // ktorrent://: arquivo lido direto dos pares (cliente torrent embutido)
 };
 // Canal ao vivo: UMA conexao GET sem Range que fica aberta e enche um buffer deslizante; o mpv le em sequencia. Antes o canal era aberto como
 // arquivo (Range 0-2MB): a resposta "200" com so os primeiros KB virava o "tamanho do arquivo" (~4 s de video) e a transmissao congelava no fim.
@@ -598,6 +614,144 @@ static bool kickLooksLikeHtml(const std::string &b) {
 }
 static const uint64_t kMpvChunk = 2 * 1024 * 1024;   // 2 MB por pedido: menos idas a rede
 
+
+// ---------- Cliente torrent embutido: rede (sceNet) ----------
+static bt::NetOps &kickBtOps() {
+    static bt::NetOps *ops = nullptr;
+    if (ops) return *ops;
+    ops = new bt::NetOps;
+    struct SaIn { uint8_t len; uint8_t fam; uint16_t port; uint8_t addr[4]; uint16_t vport; char zero[6]; };
+    static auto mkAddr = [](const std::string &ip, uint16_t port, SaIn &a) -> bool {
+        memset(&a, 0, sizeof a); a.len = sizeof a; a.fam = 2;
+        a.port = (uint16_t)((port >> 8) | (port << 8));
+        unsigned v[4]; if (sscanf(ip.c_str(), "%u.%u.%u.%u", &v[0], &v[1], &v[2], &v[3]) != 4) return false;
+        for (int i = 0; i < 4; i++) { if (v[i] > 255) return false; a.addr[i] = (uint8_t)v[i]; }
+        return true;
+    };
+    static auto setTo = [](int fd, int optname, int ms) { int us = ms * 1000; sceNetSetsockopt(fd, 0xffff, optname, &us, sizeof us); };
+    ops->socketTcp = [] { g_net.init(); int fd = sceNetSocket("kickbt", 2, 1, 0); return fd; };
+    ops->connectFd = [](int fd, const std::string &ip, uint16_t port) {
+        SaIn a; if (!mkAddr(ip, port, a)) return false;
+        setTo(fd, 0x1005, 8000); setTo(fd, 0x1006, 8000);
+        return sceNetConnect(fd, &a, sizeof a) >= 0;
+    };
+    ops->shutdownFd = [](int fd) { sceNetShutdown(fd, 2); };
+    ops->send = [](int fd, const void *b, size_t n) { return sceNetSend(fd, b, n, 0); };
+    ops->recv = [](int fd, void *b, size_t n, int ms) {
+        setTo(fd, 0x1006, ms);
+        const auto t0 = std::chrono::steady_clock::now();
+        int r = sceNetRecv(fd, b, n, 0);
+        if (r > 0) return r;
+        if (r == 0) return 0;
+        const long el = (long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+        return el >= ms * 8 / 10 ? -2 : -1;                      // erro depois de esperar o tempo todo = so sem dados ainda
+    };
+    ops->close = [](int fd) { sceNetSocketClose(fd); };
+    ops->udp = [](const std::string &host, uint16_t port, const std::string &req, std::string &resp, int ms) {
+        static std::mutex dm; static std::map<std::string, std::string> dns;
+        std::string ip;
+        { unsigned v[4]; if (sscanf(host.c_str(), "%u.%u.%u.%u", &v[0], &v[1], &v[2], &v[3]) == 4) ip = host; }
+        if (ip.empty()) {
+            { std::lock_guard<std::mutex> l(dm); auto it = dns.find(host); if (it != dns.end()) ip = it->second; }
+            if (ip.empty()) {
+                if (g_netPoolId < 0) return false;
+                int rid = sceNetResolverCreate("kickbtdns", g_netPoolId, 0); if (rid < 0) return false;
+                uint8_t ad[4] = {0, 0, 0, 0};
+                int rc = sceNetResolverStartNtoa(rid, host.c_str(), ad, 0, 0, 0);
+                sceNetResolverDestroy(rid);
+                if (rc < 0 || (!ad[0] && !ad[1] && !ad[2] && !ad[3])) return false;
+                char b[24]; snprintf(b, sizeof b, "%u.%u.%u.%u", ad[0], ad[1], ad[2], ad[3]); ip = b;
+                std::lock_guard<std::mutex> l(dm); dns[host] = ip;
+            }
+        }
+        SaIn a; if (!mkAddr(ip, port, a)) return false;
+        int fd = sceNetSocket("kickbtu", 2, 2, 0); if (fd < 0) return false;
+        setTo(fd, 0x1006, ms);
+        bool ok = false;
+        if (sceNetSendto(fd, req.data(), req.size(), 0, &a, sizeof a) >= 0) {
+            char buf[2048]; SaIn from; unsigned fl = sizeof from;
+            int r = sceNetRecvfrom(fd, buf, sizeof buf, 0, &from, &fl);
+            if (r > 0) { resp.assign(buf, (size_t)r); ok = true; }
+        }
+        sceNetSocketClose(fd);
+        return ok;
+    };
+    ops->httpGet = [](const std::string &url, std::string &body) {
+        int st = 0; if (!g_net.init()) return false;
+        return g_net.getPar(url, body, st, 96 * 1024, 8) && st == 200;
+    };
+    return *ops;
+}
+static std::string kickPctDecode(const std::string &s) {
+    std::string o;
+    for (size_t i = 0; i < s.size(); i++) {
+        if (s[i] == '%' && i + 2 < s.size() + 0 && isxdigit((unsigned char)s[i + 1]) && isxdigit((unsigned char)s[i + 2])) { o += (char)strtol(s.substr(i + 1, 2).c_str(), nullptr, 16); i += 2; }
+        else o += s[i];
+    }
+    return o;
+}
+// ktorrent://<infoHash>/<indice do arquivo | -1>?tr=<tracker>&tr=...
+static bool kickBtParse(const std::string &url, std::string &hash, int &idx, std::vector<std::string> &trackers) {
+    if (url.compare(0, 11, "ktorrent://") != 0) return false;
+    size_t a = 11, sl = url.find('/', a); if (sl == std::string::npos) return false;
+    hash = url.substr(a, sl - a);
+    size_t q = url.find('?', sl);
+    idx = atoi(url.substr(sl + 1, q == std::string::npos ? std::string::npos : q - sl - 1).c_str());
+    trackers.clear();
+    if (q != std::string::npos) {
+        size_t p = q + 1;
+        while (p < url.size()) {
+            size_t e = url.find('&', p); if (e == std::string::npos) e = url.size();
+            if (url.compare(p, 3, "tr=") == 0) trackers.push_back(kickPctDecode(url.substr(p + 3, e - p - 3)));
+            p = e + 1;
+        }
+    }
+    return hash.size() == 40;
+}
+// Antes de abrir o mpv: acha pares, baixa os metadados e o comeco do arquivo COM a tela do app viva (e cancelavel). O mpv so abre depois.
+static double btNow() { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return ts.tv_sec + ts.tv_nsec / 1e9; }
+static bool kickBtPrepare(const std::string &url, const std::function<bool()> &cancel, const std::function<void(const std::string &)> &note, std::string &err) {
+    std::string hash; int idx = -1; std::vector<std::string> trs;
+    if (!kickBtParse(url, hash, idx, trs)) { err = "link de torrent invalido"; return false; }
+    auto tor = bt::acquire(hash, trs, kickBtOps());
+    if (!tor) { err = "torrent invalido"; return false; }
+    trace(("torrent-inicio " + hash.substr(0, 8) + " trackers=" + std::to_string(trs.size())).c_str());
+    const double t0 = btNow();
+    struct St { std::atomic<bool> stop{false}; std::atomic<int> phase{0}; std::mutex m; std::string err; };   // 0 metadados, 1 dados, 2 pronto, -1 falhou
+    auto st = std::make_shared<St>();
+    std::thread([st, tor, idx] {                                               // espera metadados/dados numa thread: a principal so redesenha
+        auto fail = [&](const char *m) { std::lock_guard<std::mutex> l(st->m); st->err = m; st->phase = -1; };
+        if (!tor->waitMetadata(90000, [st] { return st->stop.load(); })) { fail("nao achei pares do torrent (poucos ou nenhum compartilhando)"); return; }
+        uint64_t sz = 0; std::string nm; tor->selectFile(idx, sz, nm);
+        st->phase = 1;
+        std::vector<char> b(256 * 1024); uint64_t off = 0; const uint64_t want = std::min<uint64_t>(sz, 3u << 20);
+        while (off < want && !st->stop) { int64_t r = tor->read(off, b.data(), b.size(), [st] { return st->stop.load(); }, 60000); if (r <= 0) break; off += (uint64_t)r; }
+        if (off < want && !st->stop) { fail("o torrent parou de baixar (sem velocidade)"); return; }
+        st->phase = 2;
+    }).detach();
+    while (st->phase.load() == 0 || st->phase.load() == 1) {
+        note(bt::currentStatus());
+        if (cancel && cancel()) { st->stop = true; return false; }
+        sceKernelUsleep(120000);
+    }
+    st->stop = true;
+    if (st->phase.load() < 0) { std::lock_guard<std::mutex> l(st->m); err = st->err; return false; }
+    trace(("torrent-pronto em " + std::to_string((int)(btNow() - t0)) + " s | " + bt::currentStatus()).c_str());
+    return true;
+}
+static void *kickBtOpen(const char *url, uint64_t *size_out) {
+    std::string hash; int idx = -1; std::vector<std::string> trs;
+    if (!kickBtParse(url, hash, idx, trs)) return nullptr;
+    auto tor = bt::acquire(hash, trs, kickBtOps());
+    if (!tor || !tor->waitMetadata(60000, nullptr)) { trace("torrent-open-sem-metadados"); return nullptr; }
+    uint64_t sz = 0; std::string nm;
+    if (!tor->selectFile(idx, sz, nm)) return nullptr;
+    auto *s = new KickMpvStream;
+    s->url = url; s->tor = tor; s->size = sz;
+    if (size_out) *size_out = sz;
+    trace(("torrent-open " + nm + " bytes=" + std::to_string(sz)).c_str());
+    return s;
+}
 // Links de addon podem trazer espaco, acento ou aspas no caminho (nome do arquivo): o sceHttp recusa na hora ("illegal URL"). Codifica so o
 // que nao e permitido; o que ja esta como %XX e a pontuacao de URL ficam como estao.
 static std::string kickEncodeUrl(const char *u) {
@@ -620,6 +774,7 @@ static std::string kickUrlHost(const char *u) {
 static void *kickMpvOpen(void * /*ud*/, const char *url0, uint64_t *size_out) {
     if (!url0 || !*url0) { trace("mpv-open-url-vazia"); return nullptr; }
     if (!strncmp(url0, "kicklive://", 11)) return kickLiveOpen(size_out);
+    if (!strncmp(url0, "ktorrent://", 11)) return kickBtOpen(url0, size_out);
     const std::string urlEnc = kickEncodeUrl(url0);
     const char *url = urlEnc.c_str();
     { char tb[240]; snprintf(tb, sizeof tb, "mpv-open host=%s len=%zu%s vod=%d", kickUrlHost(url).c_str(), urlEnc.size(), urlEnc != url0 ? " (codificada)" : "", urlIsVodMedia(url) ? 1 : 0); trace(tb); }
@@ -742,6 +897,12 @@ static int64_t kickMpvRead(void *cookie, uint64_t offset, char *buf, uint64_t n)
     auto *s = (KickMpvStream *)cookie;
     if (!s || !buf || n == 0) return -1;
     if (s->live) return kickLiveRead(s, buf, n);
+    if (s->tor) {                                                // torrent: espera as pecas chegarem (volta na hora se o mpv cancelar)
+        if (n > (1u << 20)) n = 1u << 20;
+        const int64_t r = s->tor->read(offset, buf, (size_t)n, [s] { return s->cancelled.load(); }, 60000);
+        if (r < 0 && !s->cancelled.load()) trace("torrent-read-sem-progresso");
+        return r;
+    }
     if (s->lh) {                                                 // canal ao vivo: leitura em sequencia (o offset do mpv e ignorado)
         LiveHttp &L = *s->lh;
         if (n > (1u << 20)) n = 1u << 20;
@@ -2101,6 +2262,7 @@ static void kickLiveClose() {
     if (g_liveOpen.fetch_sub(1) <= 1) { g_liveOpen = 0; g_feed.abort(); }   // so a ultima abertura derruba o alimentador
 }
 static void kickAbortAllIo() {
+    bt::releaseAll();                                         // torrent embutido: para de baixar ao trocar/fechar o video
     g_feed.abort();                                           // Kick ao vivo (HlsFeeder): leituras bloqueadas voltam com EOF
     std::shared_ptr<LiveHttp> lh;
     { std::lock_guard<std::mutex> lk(g_liveHttpM); lh = g_liveHttp; }
@@ -2408,6 +2570,15 @@ struct Player {
             const bool kickLive = url.find(".m3u8") != std::string::npos;
             if (kickLive) { g_kickLiveUrl = url; log.push_back(kickSlug.empty() ? "HLS: resolucao/segmentos pelo alimentador" : "Kick: resolucao/segmentos pelo alimentador HLS"); }
             kickAbortAllIo();   // troca de midia: corta TODA leitura de rede da midia anterior (canal, Kick, VOD) antes de o mpv abrir a nova; o mpv_player::play confirma a parada e recria o render
+            if (url.compare(0, 11, "ktorrent://") == 0) {                   // torrent embutido: prepara (pares + comeco do arquivo) ANTES do mpv, com a tela viva
+                std::string perr;
+                const bool okT = kickBtPrepare(url, cancelCb, [&](const std::string &n) { waitNote = n; presentCb(); }, perr);
+                if (!okT) {
+                    if (cancelCb && cancelCb()) cancelled = true;
+                    else { log.push_back("Torrent: " + perr); trace(("torrent-falhou: " + perr).c_str()); }
+                    bt::releaseAll(); failed = true; active = false; return false;
+                }
+            }
             // Hardware (h264_videodec2) SO em live da Kick e canal ao vivo do IPTV; filme/serie/VOD: software.
             const bool hwLive = kickLive || (kickSlug.empty() && !urlIsVodMedia(url));
             mpv_player::setAspect(0);                      // video novo: proporcao original (a instancia do mpv e reaproveitada)

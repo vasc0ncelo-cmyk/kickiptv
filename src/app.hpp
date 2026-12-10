@@ -650,13 +650,28 @@ struct App {
         // So ha torrent (ou os links diretos sao todos de servidores que recusaram): converte em HTTP (Real-Debrid/AllDebrid e/ou servidor na rede local)
         const std::vector<addons::StreamOpt> directKept = out;
         loadTorrentCfg();
+        std::stable_sort(tors.begin(), tors.end(), byScore);
+        // Cliente torrent embutido (ultimo recurso, sem servidor nem conta): o app baixa direto dos pares e entrega ao player.
+        auto builtin = [&](std::vector<addons::StreamOpt> &dst) {
+            int n = 0;
+            for (auto &c : tors) {
+                if (n >= 2) break;
+                if (c.infoHash.size() != 40) continue;
+                std::string u = "ktorrent://" + c.infoHash + "/" + std::to_string(c.fileIdx) + "?";
+                std::string t = c.trackers; size_t p = 0;
+                while (p < t.size()) { size_t e = t.find('\n', p); if (e == std::string::npos) e = t.size(); if (e > p) u += "tr=" + addons::pctEncode(t.substr(p, e - p)) + "&"; p = e + 1; }
+                addons::StreamOpt o = c; o.torrent = false; o.url = u; o.name = "Torrent direto " + c.name;
+                if (type != "tv") urlMarkVod(o.url);
+                dst.push_back(o); n++;
+            }
+        };
         if (rdToken_.empty() && torrentServer_.empty()) {
-            if (!directKept.empty()) return true;
-            err = "Este titulo so tem TORRENT. Em FONTES > TORRENT configure o Real-Debrid/AllDebrid ou um servidor de torrent";
-            return false;
+            out = directKept;
+            builtin(out);
+            if (out.empty()) { err = "Este titulo so tem TORRENT e nao consegui usar o torrent embutido"; return false; }
+            return true;
         }
         out.clear();
-        std::stable_sort(tors.begin(), tors.end(), byScore);
         std::string lastErr;
         if (!rdToken_.empty()) {
             const bool isAd = rdToken_.compare(0, 3, "ad:") == 0;                       // "ad:CHAVE" = AllDebrid; sem prefixo = Real-Debrid
@@ -691,6 +706,7 @@ struct App {
                 out.push_back(o); n++;
             }
         }
+        builtin(out);                                                                           // por ultimo: torrent embutido
         if (!directKept.empty()) { out.insert(out.end(), directKept.begin(), directKept.end()); return true; }   // convertidos primeiro; os diretos ruins por ultimo
         if (out.empty()) { err = lastErr.empty() ? "Nao consegui converter o torrent em HTTP" : lastErr; return false; }
         return true;
