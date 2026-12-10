@@ -111,7 +111,7 @@ int main() {
         assert(s[1].state == Failed && s[1].error.find("404") != std::string::npos);
         assert(s[2].state == Failed && s[2].error.find("manifest") != std::string::npos);
         assert(s[3].state == Failed && s[3].error.find("grande") != std::string::npos);
-        assert(io.maxCur == 1);                                  // um download de cada vez
+        assert(io.maxCur >= 1 && io.maxCur <= 3);                // no maximo 3 downloads ao mesmo tempo
         assert(io.lastCap == kMaxManifest);                      // a plataforma recebe o limite de memoria
         { std::lock_guard<std::mutex> l(lm); bool ok = false; for (auto &x : logs) { assert(x.find("/manifest.json") == std::string::npos); if (x.rfind("addon-ok a.x", 0) == 0) ok = true; } assert(ok); }
         // salvo: um novo gerenciador le o mesmo arquivo
