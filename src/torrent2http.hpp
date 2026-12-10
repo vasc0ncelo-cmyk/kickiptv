@@ -120,4 +120,62 @@ inline bool rdResolve(const Api &api, const addons::StreamOpt &so, const std::fu
     return true;
 }
 
+// AllDebrid (API v4). Mesma ideia do Real-Debrid: so aceita torrent que ja esta em cache (statusCode 4 = pronto). Chave no cabecalho Bearer.
+inline std::string adError(const Json &j, const char *def) {
+    const Json *e = j.get("error");
+    std::string code = e && e->isObj() ? e->str("code") : std::string();
+    if (code.compare(0, 4, "AUTH") == 0) return "Chave do AllDebrid invalida ou bloqueada";
+    if (code.find("PREMIUM") != std::string::npos) return "AllDebrid: a conta precisa estar premium (invalida)";
+    if (code.empty()) return def;
+    return "AllDebrid recusou: " + code;
+}
+inline bool adResolve(const Api &api, const addons::StreamOpt &so, const std::function<bool()> &tick, std::string &url, std::string &err) {
+    const std::string base = "https://api.alldebrid.com/v4", ag = "agent=KickIPTV";
+    std::string out; int st = 0; Json j;
+    if (!api(true, base + "/magnet/upload?" + ag, "magnets[]=" + pct(magnetOf(so)), out, st)) { err = "AllDebrid sem resposta"; return false; }
+    if (!jsonParse(out, j) || !j.isObj()) { err = "AllDebrid: resposta inesperada (HTTP " + std::to_string(st) + ")"; return false; }
+    if (j.str("status") != "success") { err = adError(j, "AllDebrid recusou o torrent"); return false; }
+    const Json *d = j.get("data"), *ms = d ? d->get("magnets") : nullptr;
+    const Json *m0 = ms && ms->isArr() && !ms->arr.empty() ? &ms->arr[0] : nullptr;
+    if (!m0 || !m0->isObj()) { err = "AllDebrid: resposta inesperada"; return false; }
+    if (m0->get("error")) { const Json *e = m0->get("error"); err = "AllDebrid: " + (e && e->isObj() ? e->str("message") : std::string("torrent recusado")); return false; }
+    long long id = (long long)m0->num("id", 0);
+    if (id <= 0) { err = "AllDebrid: id invalido"; return false; }
+    const std::string ids = std::to_string(id);
+    auto drop = [&]() { std::string o2; int s2 = 0; api(false, base + "/magnet/delete?" + ag + "&id=" + ids, "", o2, s2); };   // nao deixa torrent parado na conta
+    Json info; bool ready = false;
+    for (int i = 0; i < 6; i++) {
+        if (tick && tick()) { err = "Cancelado"; drop(); return false; }
+        Json r;
+        if (!api(false, base + "/magnet/status?" + ag + "&id=" + ids, "", out, st) || !jsonParse(out, r) || !r.isObj() || r.str("status") != "success") { err = "AllDebrid: nao consegui ler o torrent"; return false; }
+        const Json *dd = r.get("data"), *mm = dd ? dd->get("magnets") : nullptr;
+        const Json *m = mm && mm->isArr() ? (mm->arr.empty() ? nullptr : &mm->arr[0]) : mm;      // objeto (id pedido) ou lista
+        if (!m || !m->isObj()) { err = "AllDebrid: resposta inesperada"; return false; }
+        const int code = (int)m->num("statusCode", -1);
+        if (code == 4) { info = *m; ready = true; break; }
+        if (code >= 5) { err = "AllDebrid: torrent com erro (codigo " + std::to_string(code) + ")"; drop(); return false; }
+        if (i >= 1 || code == 0 || code == 1 || code == 2 || code == 3) { err = "Esse torrent nao esta em cache no AllDebrid (demoraria para baixar)"; drop(); return false; }
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    }
+    if (!ready) { err = "Esse torrent nao esta em cache no AllDebrid (demoraria para baixar)"; drop(); return false; }
+    const Json *links = info.get("links");
+    if (!links || !links->isArr() || links->arr.empty()) { err = "AllDebrid: torrent sem links"; return false; }
+    size_t pick = 0; double best = -1;
+    for (size_t k = 0; k < links->arr.size(); k++) {
+        const Json &l = links->arr[k];
+        if (!l.isObj()) continue;
+        const double sz = l.num("size", 0) + (isVideoName(l.str("filename")) ? 1e12 : 0) + (so.fileIdx >= 0 && (int)k == so.fileIdx ? 1e15 : 0);
+        if (sz > best) { best = sz; pick = k; }
+    }
+    const std::string link = links->arr[pick].str("link");
+    if (link.empty()) { err = "AllDebrid: link vazio"; return false; }
+    if (!api(false, base + "/link/unlock?" + ag + "&link=" + pct(link), "", out, st)) { err = "AllDebrid nao liberou o link"; return false; }
+    Json u;
+    if (!jsonParse(out, u) || !u.isObj() || u.str("status") != "success") { err = u.isObj() ? adError(u, "AllDebrid nao liberou o link") : "AllDebrid: resposta inesperada"; return false; }
+    const Json *ud = u.get("data");
+    url = ud && ud->isObj() ? ud->str("link") : std::string();
+    if (url.compare(0, 8, "https://") != 0 && url.compare(0, 7, "http://") != 0) { err = "AllDebrid: sem link de download"; return false; }
+    return true;
+}
+
 }  // namespace t2h

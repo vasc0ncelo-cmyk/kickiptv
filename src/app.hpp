@@ -374,6 +374,8 @@ struct App {
     std::vector<AddonPf> addonPf_;                        // pedidos de categoria em andamento (ate kAddonPfInFlight ao mesmo tempo)
     std::string addonPfSig_; int addonPfDone_ = 0, addonPfTotal_ = 0, addonPfShown_ = -1; bool addonPfBusy_ = false;
     std::unordered_set<std::string> addonPfTried_;
+    std::vector<std::pair<int, int>> addonDropped_;       // (tipo 0 filmes/1 series/2 canais, posicao) das categorias vazias removidas; a tela consome
+    std::vector<std::pair<int, int>> addonTakeDropped() { auto v = std::move(addonDropped_); addonDropped_.clear(); return v; }
     static constexpr size_t kAddonPfInFlight = 8;
     // Baixa as categorias em segundo plano (varias ao mesmo tempo) e as preenche na thread principal, como a lista M3U: "Carregando catalogo... N/M".
     bool addonPrefetchTick() {
@@ -408,6 +410,11 @@ struct App {
             addonCats_[ri].nextSkip = pg.nextSkip; addonCats_[ri].more = pg.more;
             c.loaded = true;
             changed = true;
+            if (c.items.empty() && c.series.empty()) {                      // categoria sem nenhum titulo: some da lista (a tela ajusta o cursor)
+                cv.erase(cv.begin() + pf1.idx);
+                for (auto &o : addonPf_) if (o.t == pf1.t && o.idx > pf1.idx) o.idx--;
+                addonDropped_.push_back({pf1.t, pf1.idx});
+            }
         }
         // 2) completa a fila de pedidos
         for (int t : {0, 1, 2}) {
@@ -416,7 +423,7 @@ struct App {
             for (int i = 0; i < (int)cv.size() && addonPf_.size() < kAddonPfInFlight; i++) {
                 Category &c = cv[i];
                 if (!eligible(t, c)) continue;
-                const std::string tk = std::to_string(t) + ":" + std::to_string(i);
+                const std::string tk = std::to_string(t) + ":" + c.id;
                 if (addonPfTried_.count(tk)) continue;
                 addonPfTried_.insert(tk);
                 const long ri = refIdx(c);
@@ -634,13 +641,15 @@ struct App {
         // So ha torrent: converte em HTTP (Real-Debrid e/ou servidor de torrent na rede local)
         loadTorrentCfg();
         if (rdToken_.empty() && torrentServer_.empty()) {
-            err = "Este titulo so tem TORRENT. Em FONTES > TORRENT configure o Real-Debrid ou um servidor de torrent";
+            err = "Este titulo so tem TORRENT. Em FONTES > TORRENT configure o Real-Debrid/AllDebrid ou um servidor de torrent";
             return false;
         }
         std::stable_sort(tors.begin(), tors.end(), byScore);
         std::string lastErr;
         if (!rdToken_.empty()) {
-            const std::string auth = "Bearer " + rdToken_;
+            const bool isAd = rdToken_.compare(0, 3, "ad:") == 0;                       // "ad:CHAVE" = AllDebrid; sem prefixo = Real-Debrid
+            const std::string svc = isAd ? "AllDebrid" : "Real-Debrid";
+            const std::string auth = "Bearer " + (isAd ? rdToken_.substr(3) : rdToken_);
             t2h::Api api = [this, auth](bool post, const std::string &u, const std::string &body, std::string &o, int &st) {
                 return pf.httpApi(post ? "POST" : "GET", u, auth, body, o, st);
             };
@@ -649,10 +658,10 @@ struct App {
                 if (tried >= 4) break;
                 if (tick && tick()) { err = "Cancelado"; return false; }
                 tried++;
-                if (!tick) pf.busy("Convertendo torrent (Real-Debrid)...");
+                if (!tick) pf.busy("Convertendo torrent (" + svc + ")...");
                 std::string url, e;
-                if (t2h::rdResolve(api, c, tick, url, e)) {
-                    addons::StreamOpt o = c; o.torrent = false; o.url = url; o.name = "Real-Debrid " + c.name;
+                if (isAd ? t2h::adResolve(api, c, tick, url, e) : t2h::rdResolve(api, c, tick, url, e)) {
+                    addons::StreamOpt o = c; o.torrent = false; o.url = url; o.name = svc + " " + c.name;
                     if (type != "tv") urlMarkVod(o.url);
                     out.push_back(o);
                     break;
@@ -684,7 +693,7 @@ struct App {
         std::string t; for (unsigned char c : raw) if (c > 32 && c < 127) t += (char)c;           // token: so caracteres visiveis
         if (t.size() > 200) t.resize(200);
         rdToken_ = t; pf.saveSetting("rdtoken", t);
-        say(t.empty() ? "Real-Debrid removido" : "Real-Debrid salvo");
+        say(t.empty() ? "Servico de torrent removido" : (t.compare(0, 3, "ad:") == 0 ? "AllDebrid salvo" : "Real-Debrid salvo"));
     }
     void setTorrentServer(const std::string &raw) {
         loadTorrentCfg();

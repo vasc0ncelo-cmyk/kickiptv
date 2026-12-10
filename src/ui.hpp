@@ -666,6 +666,16 @@ struct UI {
             recSig.clear(); if (tab == Tab::Movies || tab == Tab::Series) { refreshRecents(); wantAutoOpen(); }
         }
         if (app.addonPrefetchTick()) addonChg = true;        // categorias dos addons chegando em segundo plano
+        for (auto &d : app.addonTakeDropped()) {             // categoria vazia removida: mantem o cursor na mesma categoria
+            addonChg = true;
+            const Tab tb = d.first == 2 ? Tab::Channels : d.first == 0 ? Tab::Movies : Tab::Series;
+            const int ti = (int)tb;
+            if (d.second < catCur[ti]) catCur[ti]--;
+            else if (d.second == catCur[ti]) { if (tb == tab) inItems = false; cursor[ti] = scroll[ti] = 0; }
+            const int n = (int)cats(tb).size();
+            if (catCur[ti] >= n) catCur[ti] = std::max(0, n - 1);
+            if (catScroll[ti] > catCur[ti]) catScroll[ti] = catCur[ti];
+        }
         if (screen != Screen::Home) return addonChg;
         const int v = heroInfoVer_; const size_t n = hero.size();
         heroRebuild(); heroApplyInfo();
@@ -1586,7 +1596,7 @@ private:
         }
         v.push_back({5, 0, "+  Adicionar addon", ""});
         v.push_back({0, 0, "TORRENT PARA HTTP  (para addons que só entregam torrent)", ""});
-        v.push_back({7, 0, "Real-Debrid (token da API)", app.rdToken().empty() ? "não configurado" : "configurado"});
+        v.push_back({7, 0, "Real-Debrid / AllDebrid (chave da API; AllDebrid: ad:CHAVE)", app.rdToken().empty() ? "não configurado" : "configurado"});
         v.push_back({8, 0, "Servidor de torrent na rede (IP:porta)", app.torrentServer().empty() ? "não configurado" : app.torrentServer()});
         return v;
     }
