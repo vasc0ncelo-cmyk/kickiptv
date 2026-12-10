@@ -12,6 +12,8 @@
 #include <deque>
 #include <functional>
 #include <map>
+#include <set>
+#include <algorithm>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -203,10 +205,19 @@ struct NetClient {
     }
     // Como get(), mas SEM a trava global: ate 4 consultas de addon ao mesmo tempo (catalogos carregam em paralelo, como a lista M3U).
     std::mutex parMu; int parN = 0;
+    std::map<std::string, long long> hostNext;                 // servidor -> proximo instante (ms) em que pode receber outro pedido
+    static long long nowMs() { return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+    static std::string hostKeyOf(const std::string &u) { size_t a = u.find("://"); a = a == std::string::npos ? 0 : a + 3; size_t e = u.find_first_of("/?", a); return u.substr(a, e == std::string::npos ? std::string::npos : e - a); }
     bool getPar(const std::string &url, std::string &body, int &status, size_t maxBytes, unsigned timeoutSec) {
         for (;;) {                                                  // espera uma vaga (sem condition_variable: o timed_wait do PS4 e instavel)
             { std::lock_guard<std::mutex> l(parMu); if (parN < 4) { parN++; break; } }
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        {   // no minimo 300 ms entre dois pedidos ao MESMO servidor: dezenas de categorias de um addon seguidas faziam o servidor responder 429
+            const std::string hk = hostKeyOf(url);
+            long long wait = 0;
+            { std::lock_guard<std::mutex> l(parMu); const long long now = nowMs(); long long &nx = hostNext[hk]; wait = nx > now ? nx - now : 0; nx = std::max(nx, now) + 300; }
+            for (long long w = 0; w < wait; w += 20) std::this_thread::sleep_for(std::chrono::milliseconds(20));
         }
         bool ok = false;
         try { ok = getImpl(url, body, status, maxBytes, nullptr, nullptr, timeoutSec); } catch (...) { ok = false; }
@@ -454,6 +465,7 @@ struct NetClient {
 
     // GET de um trecho [from, to] (inclusive) reaproveitando a conexao de 's' (so UMA thread por sessao). Devolve false em erro de rede.
     // 'status': 206 = ok | 416 = alem do fim | 200 = o servidor ignorou o Range (nao le o resto: derruba a conexao).
+    std::string lastErrInfo; int lastRetryAfter = 0;         // ultimo erro HTTP (>=400) visto em getRange
     bool getRange(Session &s, const std::string &url, uint64_t from, uint64_t to, std::string &body, int &status, uint64_t *total = nullptr) {
         std::lock_guard<std::recursive_mutex> httpLk(httpMx);
         for (int attempt = 0; attempt < 2; attempt++) {
@@ -482,6 +494,20 @@ struct NetClient {
                                 if (sl != std::string::npos && (eol == std::string::npos || sl < eol)) *total = strtoull(h.c_str() + sl + 1, nullptr, 10);
                             }
                         }
+                    }
+                    if (status >= 400) {                                   // diagnostico: Retry-After e o comeco da resposta de erro (so uma linha curta no log)
+                        lastErrInfo.clear(); lastRetryAfter = 0;
+                        char *hd = nullptr; size_t hn = 0;
+                        if (sceHttpGetAllResponseHeaders(req, &hd, &hn) >= 0 && hd && hn) {
+                            std::string h(hd, hn);
+                            for (auto &c : h) c = (char)tolower((unsigned char)c);
+                            size_t k = h.find("retry-after:");
+                            if (k != std::string::npos) { lastRetryAfter = atoi(h.c_str() + k + 12); lastErrInfo += "retry-after=" + std::to_string(lastRetryAfter) + " "; }
+                            k = h.find("server:");
+                            if (k != std::string::npos) { size_t e = h.find('\n', k); lastErrInfo += "server=" + h.substr(k + 7, (e == std::string::npos ? h.size() : e) - k - 7) + " "; }
+                        }
+                        char eb[200]; int en = sceHttpReadData(req, eb, sizeof eb - 1);
+                        if (en > 0) { lastErrInfo += "corpo="; for (int q = 0; q < en && q < 160; q++) lastErrInfo += (eb[q] >= 32 && eb[q] < 127) ? eb[q] : ' '; }
                     }
                     if (status == 206 || status == 416 || (status == 200 && from == 0)) {
                         clean = true;
@@ -585,6 +611,7 @@ static std::string kickEncodeUrl(const char *u) {
     }
     return o;
 }
+static std::string urlHostOnly(const std::string &u) { size_t a = u.find("://"); a = a == std::string::npos ? 0 : a + 3; size_t e = u.find_first_of("/?:", a); return u.substr(a, e == std::string::npos ? std::string::npos : e - a); }
 static std::string kickUrlHost(const char *u) {
     const char *p = strstr(u, "://"); p = p ? p + 3 : u;
     const char *e = p; while (*e && *e != '/' && *e != '?' && *e != ':') e++;
@@ -682,6 +709,14 @@ static void *kickMpvOpen(void * /*ud*/, const char *url0, uint64_t *size_out) {
     std::string tip; int st = 0; uint64_t total = 0;
     bool got = g_net.getRange(s->sess, s->url, 0, kMpvChunk - 1, tip, st, &total);
     { char tb[200]; snprintf(tb, sizeof tb, "mpv-open-1o-pedido got=%d http=%d bytes=%zu total=%llu ", got ? 1 : 0, st, tip.size(), (unsigned long long)total); trace((std::string(tb) + hostTag).c_str()); }
+    if (got && st == 429) {                                  // "muitas consultas": espera o que o servidor pediu (no maximo 4 s) e tenta de novo uma vez
+        trace(("mpv-open-429 " + g_net.lastErrInfo).c_str());
+        const int wait = std::min(4, std::max(1, g_net.lastRetryAfter));
+        for (int i = 0; i < wait * 10 && !s->cancelled.load(); i++) sceKernelUsleep(100000);
+        tip.clear(); st = 0; total = 0;
+        got = g_net.getRange(s->sess, s->url, 0, kMpvChunk - 1, tip, st, &total);
+        { char tb[120]; snprintf(tb, sizeof tb, "mpv-open-429-retry got=%d http=%d bytes=%zu", got ? 1 : 0, st, tip.size()); trace(tb); }
+    }
     // alguns paineis recusam Range: tenta GET simples se o Range falhou
     if (!got || (st != 206 && st != 200) || tip.empty()) {
         g_net.closeSession(s->sess); s->opened = false;
@@ -691,7 +726,7 @@ static void *kickMpvOpen(void * /*ud*/, const char *url0, uint64_t *size_out) {
         // GET sem Range: le so o comeco (o getRange com from=0 ainda manda Range; se falhar de novo, desiste)
         got = g_net.getRange(s->sess, s->url, 0, 64 * 1024 - 1, tip, st, &total);
         if (!got || tip.empty() || (st != 206 && st != 200)) {
-            char tb[160]; snprintf(tb, sizeof tb, "mpv-open-falhou got=%d http=%d bytes=%zu ", got ? 1 : 0, st, tip.size()); trace((std::string(tb) + hostTag).c_str());
+            char tb[160]; snprintf(tb, sizeof tb, "mpv-open-falhou got=%d http=%d bytes=%zu ", got ? 1 : 0, st, tip.size()); trace((std::string(tb) + hostTag + " " + (st >= 400 ? g_net.lastErrInfo : std::string())).c_str());
             g_net.closeSession(s->sess); delete s; return nullptr;
         }
     }
@@ -5460,11 +5495,25 @@ int main() {
                     return player.cancelCb && player.cancelCb();
                 });
                 if (okRes) {
-                    for (size_t oi = 0; oi < opts.size(); oi++) {
-                        trace(("player-addon-link " + std::to_string(oi + 1) + "/" + std::to_string(opts.size())).c_str());
-                        kickSetStreamHeaders(opts[oi].hdrs);       // cabecalhos que o link exige (vazio = nenhum)
-                        player.start(opts[oi].url, title);
-                        if (!player.failed || player.cancelled) break;
+                    std::set<std::string> badHosts;                      // servidor que ja recusou: os outros links dele nao adiantam (429/403/queda)
+                    for (int round = 0; round < 2 && okRes; round++) {
+                        for (size_t oi = 0; oi < opts.size(); oi++) {
+                            const std::string hk = urlHostOnly(opts[oi].url);
+                            if (badHosts.count(hk)) continue;
+                            trace(("player-addon-link " + std::to_string(oi + 1) + "/" + std::to_string(opts.size())).c_str());
+                            kickSetStreamHeaders(opts[oi].hdrs);       // cabecalhos que o link exige (vazio = nenhum)
+                            player.start(opts[oi].url, title);
+                            if (!player.failed || player.cancelled) break;
+                            badHosts.insert(hk); app.addonNoteBadHost(opts[oi].url);
+                        }
+                        if (!player.failed || player.cancelled || round == 1) break;
+                        // todos os links diretos falharam: tenta de novo, agora com os servidores ruins no fim da fila e o torrent convertido (se configurado)
+                        std::vector<addons::StreamOpt> o2; std::string e2;
+                        if (!app.addonResolve(url, o2, e2, [&]() -> bool { presentWait(); return player.cancelCb && player.cancelCb(); })) { if (e2 == "Cancelado") player.cancelled = true; break; }
+                        std::vector<addons::StreamOpt> fresh;
+                        for (auto &x : o2) if (!badHosts.count(urlHostOnly(x.url))) fresh.push_back(x);
+                        if (fresh.empty()) break;
+                        opts = fresh; player.failed = false;
                     }
                 } else if (rerr == "Cancelado") { player.cancelled = true; }
                 else { player.failed = true; player.log.push_back(rerr); }

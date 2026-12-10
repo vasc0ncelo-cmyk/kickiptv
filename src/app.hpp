@@ -635,15 +635,27 @@ struct App {
         if (direct.empty() && tors.empty()) { err = firstErr.empty() ? "Nenhum link encontrado nos addons" : "Nenhum link: " + firstErr; return false; }
         auto byScore = [](const addons::StreamOpt &x, const addons::StreamOpt &y) { return x.score > y.score; };
         std::stable_sort(direct.begin(), direct.end(), byScore);
-        std::unordered_set<std::string> seenUrl;
-        for (auto &x : direct) { if (out.size() >= 6) break; if (seenUrl.insert(x.url).second) { if (type != "tv") urlMarkVod(x.url); out.push_back(x); } }   // canal (tv) NAO e filme: toca ao vivo
-        if (!out.empty()) return true;
-        // So ha torrent: converte em HTTP (Real-Debrid e/ou servidor de torrent na rede local)
+        // Servidores que recusaram ha pouco (429/403/queda) vao para o fim; no maximo 2 links por servidor para dar variedade (antes 6 links do mesmo
+        // servidor ruim ocupavam a lista toda e os outros addons nem eram tentados).
+        const auto nowT = std::chrono::steady_clock::now();
+        auto isBad = [&](const std::string &u) { auto it = addonBadHost_.find(addons::hostOf(u)); return it != addonBadHost_.end() && nowT - it->second < std::chrono::minutes(10); };
+        std::stable_sort(direct.begin(), direct.end(), [&](const addons::StreamOpt &x, const addons::StreamOpt &y) { return !isBad(x.url) && isBad(y.url); });
+        std::unordered_set<std::string> seenUrl; std::map<std::string, int> perHost; size_t goodN = 0;
+        for (auto &x : direct) {
+            if (out.size() >= 8) break;
+            if (perHost[addons::hostOf(x.url)]++ >= 2) continue;
+            if (seenUrl.insert(x.url).second) { if (type != "tv") urlMarkVod(x.url); if (!isBad(x.url)) goodN++; out.push_back(x); }   // canal (tv) NAO e filme: toca ao vivo
+        }
+        if (!out.empty() && (goodN > 0 || tors.empty())) return true;
+        // So ha torrent (ou os links diretos sao todos de servidores que recusaram): converte em HTTP (Real-Debrid/AllDebrid e/ou servidor na rede local)
+        const std::vector<addons::StreamOpt> directKept = out;
         loadTorrentCfg();
         if (rdToken_.empty() && torrentServer_.empty()) {
+            if (!directKept.empty()) return true;
             err = "Este titulo so tem TORRENT. Em FONTES > TORRENT configure o Real-Debrid/AllDebrid ou um servidor de torrent";
             return false;
         }
+        out.clear();
         std::stable_sort(tors.begin(), tors.end(), byScore);
         std::string lastErr;
         if (!rdToken_.empty()) {
@@ -679,9 +691,12 @@ struct App {
                 out.push_back(o); n++;
             }
         }
+        if (!directKept.empty()) { out.insert(out.end(), directKept.begin(), directKept.end()); return true; }   // convertidos primeiro; os diretos ruins por ultimo
         if (out.empty()) { err = lastErr.empty() ? "Nao consegui converter o torrent em HTTP" : lastErr; return false; }
         return true;
     }
+    std::map<std::string, std::chrono::steady_clock::time_point> addonBadHost_;          // servidor -> quando recusou o ultimo link
+    void addonNoteBadHost(const std::string &url) { addonBadHost_[addons::hostOf(url)] = std::chrono::steady_clock::now(); }
 
     // Torrent -> HTTP (configuracao guardada: token do Real-Debrid e/ou endereco do servidor de torrent)
     std::string rdToken_, torrentServer_; bool torrentCfgLoaded_ = false;
