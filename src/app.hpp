@@ -592,13 +592,32 @@ struct App {
             std::vector<addons::Info> ord = addonMgr.snapshot();
             auto rank = [&](const addons::Info &a) { return addonDirectOk_.count(a.url) ? 0 : addonTorrentOnly_.count(a.url) ? 2 : 1; };
             std::stable_sort(ord.begin(), ord.end(), [&](const addons::Info &x, const addons::Info &y) { return rank(x) < rank(y); });
+            int nNotReady = 0, nNoStream = 0, nType = 0, nId = 0, nFull = 0;
             for (auto &a : ord) {
-                if (a.state != addons::Ready || keys.size() >= 9) continue;
+                if (a.state != addons::Ready) { nNotReady++; if (addonSvc.log) addonSvc.log("addon-stream-pulou: " + a.name + " (manifest nao carregou)"); continue; }
+                if (keys.size() >= 9) { nFull++; continue; }
                 std::string k, e;
                 if (addons::streamServes(a, type, id)) { if (addonSvc.requestStream(a, type, id, k, e)) { keys.push_back(k); keyAddon.push_back(a.url); } }
+                else {
+                    const std::vector<std::string> &ts = a.streamTypes.empty() ? a.types : a.streamTypes;
+                    bool tOk = ts.empty(); for (auto &t : ts) if (t == type) tOk = true;
+                    const char *why = !a.hasStream ? "sem recurso stream" : !tOk ? "tipo nao bate" : "id nao bate (idPrefixes)";
+                    if (!a.hasStream) nNoStream++; else if (!tOk) nType++; else nId++;
+                    if (addonSvc.log) addonSvc.log("addon-stream-pulou: " + a.name + " (" + why + ") pedido=" + type + "/" + id.substr(0, 20));
+                }
             }
+            if (keys.empty()) {
+                err = "Nenhum addon respondeu para este titulo (" + std::to_string(ord.size()) + " instalados";
+                if (nNotReady) err += ", " + std::to_string(nNotReady) + " sem carregar";
+                if (nNoStream) err += ", " + std::to_string(nNoStream) + " sem stream";
+                if (nType) err += ", " + std::to_string(nType) + " de outro tipo";
+                if (nId) err += ", " + std::to_string(nId) + " de outro id";
+                err += ")";
+                if (addonSvc.log) addonSvc.log("addon-stream-nenhum: " + err);
+                return false;
+            }
+            if (addonSvc.log) addonSvc.log("addon-stream-consultando " + std::to_string(keys.size()) + " addons para " + type + "/" + id.substr(0, 20));
         }
-        if (keys.empty()) { err = "Nenhum addon de stream instalado para este titulo"; return false; }
         const auto t0 = std::chrono::steady_clock::now();
         std::chrono::steady_clock::time_point firstOk{}; bool haveFirst = false;
         std::vector<addons::StreamOpt> got;
