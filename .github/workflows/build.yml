@@ -74,6 +74,7 @@ jobs:
           g++ -std=c++17 -o s tests/test_tschunk.cpp && ./s
           g++ -std=c++17 -o tsd tests/test_tsdemux.cpp && ./tsd
           g++ -std=c++17 -o ka tests/test_kickapi.cpp && ./ka
+          g++ -std=c++17 -pthread -o tbt tests/test_bt.cpp && ./tbt
           g++ -std=c++17 -O1 -o wd tests/test_webpdec.cpp && ./wd
           g++ -std=c++17 -pthread -o l tests/test_listload.cpp src/m3u.cpp && ./l
           g++ -std=c++17 -o dt tests/test_detail.cpp src/m3u.cpp && ./dt
