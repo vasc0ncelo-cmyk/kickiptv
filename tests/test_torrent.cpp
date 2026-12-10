@@ -52,6 +52,31 @@ int main() {
     assert(!t2h::rdResolve(nocache, noIdx, nullptr, url, e) && e.find("cache") != std::string::npos);
     t2h::Api bad = [&](bool, const std::string &, const std::string &, std::string &o, int &st) { st = 401; o = "{}"; return true; };
     assert(!t2h::rdResolve(bad, noIdx, nullptr, url, e) && e.find("invalido") != std::string::npos);
+    // --- AllDebrid: upload -> status (pronto) -> unlock do maior video
+    {
+        bool deleted = false;
+        t2h::Api ad = [&](bool post, const std::string &u, const std::string &b, std::string &o, int &st) {
+            st = 200;
+            if (u.find("/magnet/upload") != std::string::npos) { assert(post && b.find("magnets[]=magnet%3A%3Fxt") == 0); o = R"({"status":"success","data":{"magnets":[{"hash":"x","id":77,"ready":true}]}})"; }
+            else if (u.find("/magnet/status") != std::string::npos && u.find("id=77") != std::string::npos)
+                o = R"({"status":"success","data":{"magnets":{"id":77,"statusCode":4,"links":[{"link":"https://ad/l1","filename":"leia.txt","size":10},{"link":"https://ad/l2","filename":"b.mkv","size":9000}]}}})";
+            else if (u.find("/link/unlock") != std::string::npos) { assert(!post && u.find("link=https%3A%2F%2Fad%2Fl2") != std::string::npos); o = R"({"status":"success","data":{"link":"https://dl.ad/b.mkv"}})"; }
+            else if (u.find("/magnet/delete") != std::string::npos) deleted = true;
+            else assert(!"url inesperada");
+            return true;
+        };
+        assert(t2h::adResolve(ad, noIdx, nullptr, url, e) && url == "https://dl.ad/b.mkv" && !deleted);
+        t2h::Api adNo = [&](bool, const std::string &u, const std::string &, std::string &o, int &st) {
+            st = 200;
+            if (u.find("/magnet/upload") != std::string::npos) o = R"({"status":"success","data":{"magnets":[{"id":5,"ready":false}]}})";
+            else if (u.find("/magnet/status") != std::string::npos) o = R"({"status":"success","data":{"magnets":[{"id":5,"statusCode":1}]}})";
+            else if (u.find("/magnet/delete") != std::string::npos) deleted = true;
+            return true;
+        };
+        assert(!t2h::adResolve(adNo, noIdx, nullptr, url, e) && e.find("cache") != std::string::npos && deleted);
+        t2h::Api adBad = [&](bool, const std::string &, const std::string &, std::string &o, int &st) { st = 401; o = R"({"status":"error","error":{"code":"AUTH_BAD_APIKEY","message":"x"}})"; return true; };
+        assert(!t2h::adResolve(adBad, noIdx, nullptr, url, e) && e.find("invalida") != std::string::npos);
+    }
     puts("OK");
     return 0;
 }
