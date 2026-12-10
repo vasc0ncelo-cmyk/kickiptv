@@ -428,8 +428,8 @@ public:
             if (std::chrono::steady_clock::now() >= until) break;
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
         }
-        bool done; { std::lock_guard<std::mutex> l(sh->m); done = !sh->running; }
-        if (th_.joinable()) { if (done) th_.join(); else th_.detach(); }
+        for (auto &w : ths_) if (w.first.joinable()) { if (w.second->load()) w.first.join(); else w.first.detach(); }
+        ths_.clear();
     }
 
 private:
@@ -438,10 +438,12 @@ private:
         std::vector<Info> list;
         std::atomic<bool> stop{false};
         std::atomic<unsigned> ver{0};
-        bool running = false;
+        bool running = false;                               // ha alguma thread viva
+        int nrun = 0;                                       // quantas
     };
     std::shared_ptr<Shared> sh_;
-    std::thread th_;
+    std::vector<std::pair<std::thread, std::shared_ptr<std::atomic<bool>>>> ths_;   // thread + "terminou"
+    enum { kManifestWorkers = 3 };
     LoadFn load_;
     SaveFn save_;
     LoadFn cacheLoad_;
@@ -476,21 +478,27 @@ private:
 
     void kick(int delayMs) {
         auto sh = sh_;
-        bool start = false;
+        int spawn = 0;
         {
             std::lock_guard<std::mutex> l(sh->m);
-            if (sh->stop.load() || sh->running) return;             // se ja roda, ela mesma pega os pendentes
-            bool any = false;
-            for (auto &i : sh->list) if (i.state == Pending || (i.stale && i.state == Ready)) { any = true; break; }
-            if (!any) return;
-            sh->running = true; start = true;
+            if (sh->stop.load()) return;
+            int pend = 0;
+            for (auto &i : sh->list) if (i.state == Pending || (i.stale && i.state == Ready)) pend++;
+            if (pend == 0) return;
+            spawn = std::min(pend, (int)kManifestWorkers) - sh->nrun;       // as que ja rodam pegam os pendentes sozinhas
+            if (spawn <= 0) return;
+            sh->nrun += spawn; sh->running = true;
         }
-        if (!start) return;
-        if (th_.joinable()) th_.join();                            // a anterior ja terminou (running estava falso)
+        for (size_t i = 0; i < ths_.size();) {                          // recolhe as que ja terminaram
+            if (ths_[i].second->load()) { if (ths_[i].first.joinable()) ths_[i].first.join(); ths_.erase(ths_.begin() + (long)i); } else i++;
+        }
         Fetch fetch = fetch_;
         auto logf = log;
         SaveFn csave = cacheSave_;
-        th_ = std::thread([sh, fetch, logf, delayMs, csave] {
+        for (int w = 0; w < spawn; w++) {
+          auto done = std::make_shared<std::atomic<bool>>(false);
+          std::thread nt([sh, fetch, logf, delayMs, csave, done] {
+            struct Fin { std::shared_ptr<std::atomic<bool>> d; ~Fin() { d->store(true); } } fin{done};
             bgPrio();
             try {
                 pause(sh, delayMs);
@@ -498,11 +506,11 @@ private:
                     std::string url; bool fromCache = false;
                     {
                         std::lock_guard<std::mutex> l(sh->m);
-                        if (sh->stop.load()) { sh->running = false; return; }
+                        if (sh->stop.load()) { if (--sh->nrun <= 0) { sh->nrun = 0; sh->running = false; } return; }
                         Info *next = nullptr;
                         for (auto &i : sh->list) if (i.state == Pending) { next = &i; break; }
                         if (!next) for (auto &i : sh->list) if (i.stale && i.state == Ready) { next = &i; fromCache = true; break; }
-                        if (!next) { sh->running = false; return; }
+                        if (!next) { if (--sh->nrun <= 0) { sh->nrun = 0; sh->running = false; } return; }
                         url = next->url;
                         if (fromCache) next->stale = false;                 // a copia salva continua Ready enquanto atualiza
                         else { next->state = Loading; sh->ver++; }
@@ -530,13 +538,15 @@ private:
                             else logf("addon-falhou " + hostOf(url) + " " + err);
                         } catch (...) {}
                     }
-                    pause(sh, 300);                                 // respiro entre addons: a rede continua livre para capas e video
+                    pause(sh, 60);                                  // respiro entre addons: a rede continua livre para capas e video
                 }
             } catch (...) {
                 std::lock_guard<std::mutex> l(sh->m);
-                sh->running = false;                                // excecao solta numa thread fecharia o app inteiro
+                if (--sh->nrun <= 0) { sh->nrun = 0; sh->running = false; }   // excecao solta numa thread fecharia o app inteiro
             }
-        });
+          });
+          ths_.emplace_back(std::move(nt), done);
+        }
     }
 };
 

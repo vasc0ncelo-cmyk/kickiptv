@@ -201,11 +201,11 @@ struct NetClient {
         std::lock_guard<std::recursive_mutex> httpLk(httpMx);
         return getImpl(url, body, status, maxBytes, userAgent, referer, timeoutSec);
     }
-    // Como get(), mas SEM a trava global: ate 3 consultas de addon ao mesmo tempo (catalogos carregam em paralelo, como a lista M3U).
+    // Como get(), mas SEM a trava global: ate 4 consultas de addon ao mesmo tempo (catalogos carregam em paralelo, como a lista M3U).
     std::mutex parMu; int parN = 0;
     bool getPar(const std::string &url, std::string &body, int &status, size_t maxBytes, unsigned timeoutSec) {
         for (;;) {                                                  // espera uma vaga (sem condition_variable: o timed_wait do PS4 e instavel)
-            { std::lock_guard<std::mutex> l(parMu); if (parN < 3) { parN++; break; } }
+            { std::lock_guard<std::mutex> l(parMu); if (parN < 4) { parN++; break; } }
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
         }
         bool ok = false;

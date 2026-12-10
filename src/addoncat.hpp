@@ -27,7 +27,7 @@ static const size_t kMaxStreamUrl = 2000;              // links de debrid com to
 static const size_t kMaxCachedStreams = 16;
 static const size_t kMaxQueue = 12;                    // pedidos esperando (o mais antigo sai quando chega um novo: vale o que a tela quer agora)
 static const int kRetryAfterMs = 3000;                 // pedir de novo algo que falhou: so depois disso
-static const int kWorkers = 3;                         // consultas de rede ao mesmo tempo
+static const int kWorkers = 4;                         // consultas de rede ao mesmo tempo
 
 // Item de um catalogo (lista de filmes/series)
 struct Item {
