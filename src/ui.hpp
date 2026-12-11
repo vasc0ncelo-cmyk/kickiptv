@@ -793,16 +793,25 @@ struct UI {
     bool listLocked() const { return !defaultUrl.empty(); }
     bool hasSavedList() const { return !m3uUrl.empty(); }
     void loadSavedList() {
+        // Uma URL so (a escolhida). Nao percorre 3 paineis com timeout longo.
         std::vector<std::string> urls;
-        if (!m3uUrl.empty()) urls.push_back(m3uUrl);                  // a lista ESCOLHIDA: sem trocar por outra escondido
+        if (!m3uUrl.empty()) urls.push_back(m3uUrl);
         else for (const auto &u : defaultListUrls()) urls.push_back(u);
         for (size_t i = 0; i < urls.size(); i++) {
             if (i > 0) app.say("Painel falhou - tentando outro (" + std::to_string(i + 1) + "/" + std::to_string(urls.size()) + ")...");
-            if (app.loadM3U(urls[i], true)) {                      // true = usa a copia salva (nao baixa a lista inteira de novo a cada abertura)
+            if (app.loadM3U(urls[i], true)) {
                 m3uUrl = urls[i];
                 app.pf.saveSetting("m3u", urls[i]);
+                // garante fonte IPTV (play direto, categorias do painel)
+                if (app.list.xtream || app.xt.active) {
+                    app.srcMode = "iptv";
+                    app.pf.saveSetting("srcmode", "iptv");
+                    app.addonMode = false;
+                }
                 return;
             }
+            // falhou: so tenta a proxima se ainda nao havia lista escolhida
+            if (!m3uUrl.empty()) break;
         }
     }
 

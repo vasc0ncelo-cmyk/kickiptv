@@ -1010,7 +1010,7 @@ struct Ps4Platform : Platform {
     bool httpGet(const std::string &url, std::string &body) override {
         int st = 0;
         // 30 s: paineis IPTV (player_api) costumam demorar na 1a resposta; 15 s gerava "sem resposta" e nenhuma categoria.
-        bool ok = g_net.get(url, body, st, 48u * 1024 * 1024, nullptr, nullptr, 30);
+        bool ok = g_net.get(url, body, st, 48u * 1024 * 1024, nullptr, nullptr, 12);
         lastStatus_ = ok ? st : (st > 0 ? st : 0);
         return ok && st >= 200 && st < 300;
     }
