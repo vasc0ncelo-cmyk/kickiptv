@@ -2276,6 +2276,7 @@ private:
 
 public:
     bool sourceIsAddons() const { return useAddons(); }      // (useAddons e privado; o loop principal precisa saber a fonte ativa)
+    void onListUpdated() { resetBrowse(); }                  // lista recarregada em segundo plano: volta o cursor ao inicio
     // Pagina de detalhes (detailpage.hpp)
     void openMovieDetail(const Entry &e, const std::string &category);
     void openSeriesDetail(const std::string &name, const std::string &category);

@@ -5604,7 +5604,7 @@ int main() {
         }
         if (mode == Mode::Menu && app.pollBackgroundReload()) {
             dirty = true;
-            try { ui.resetBrowse(); } catch (...) {}
+            try { ui.onListUpdated(); } catch (...) {}
             trace("lista-bg-ok");
         }
         if (pf.kbdRequested) {                    // X em "Digitar @streamer": abre o teclado na tela
