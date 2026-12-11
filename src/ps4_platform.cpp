@@ -5499,6 +5499,7 @@ int main() {
             if (nU + nD + nL + nR > 0) { dirty = true; lastPressT = nowSec(); }
         }
         lap("direcional");
+        if (mode == Mode::Menu) app.prefetchMaybeStart();
         if (mode == Mode::Menu && app.prefetchTick()) dirty = true;      // catalogo do painel chegando: a leitura pesada e feita na thread de rede; aqui so fatias de ~10 ms
         if (mode == Mode::Menu && app.addonPrefetchTick()) dirty = true;   // categorias dos addons: varias ao mesmo tempo, preenchidas a cada quadro (<=12 ms)
         if (mode == Mode::Menu && ui.autoOpenTick()) dirty = true;      // painel Xtream: abre a categoria quando o cursor para nela

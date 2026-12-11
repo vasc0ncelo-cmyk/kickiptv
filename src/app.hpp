@@ -119,6 +119,7 @@ struct App {
     XtreamAcct metaAcct;                                   // conta do painel para sinopse/nota (tambem com lista M3U comum)
     std::unordered_map<std::string, DetailMeta> metaCache; // "m:<id>" filmes, "s:<id>" series
     bool prefetch = false;                                 // painel Xtream: baixa as categorias todas em segundo plano ao conectar
+    int prefetchDeferFrames = 0;                           // apos conectar, espera antes de saturar a rede
     kickapi::Client kickClient;                            // token da API oficial da Kick (em cache)
     addons::Manager addonMgr;                              // addons estilo Stremio (parte 1): links salvos + id/nome/tipos/catalogos em segundo plano
     struct AddonCatRef { std::string addonUrl, type, id, genre; bool skipOk = false, more = false; int nextSkip = 0; };
@@ -868,7 +869,7 @@ struct App {
         try { pf.saveSetting("srcmode", "iptv"); } catch (...) {}
         if (addonMode) { addonMode = false; addonSig_.clear(); }
         saveXtreamCatCache(a, list);
-        startPrefetch();
+        prefetchDeferFrames = prefetch ? 90 : 0;   // prefetch so se pedido (padrao OFF = categorias sob demanda, rapido)
         say("Painel IPTV: " + std::to_string(list.channelCats.size()) + " categorias de canais | " +
             std::to_string(list.movieCats.size()) + " de filmes | " + std::to_string(list.seriesCats.size()) + " de series");
     }
@@ -940,27 +941,25 @@ struct App {
     // Cache local das categorias + 3 tentativas rapidas (timeout HTTP 12s).
     bool loadM3U(const std::string &url, bool useCache = false) {
         noteAccount(url);
-        bool hadCatCache = false;
+        // Cache hit: categorias NA HORA. Atualiza o painel em segundo plano (nao trava).
         if (useCache) {
             XtreamAcct ca; Playlist cp;
             if (loadXtreamCatCache(url, ca, cp)) {
                 clearXtream();
                 useXtream(ca, std::move(cp));
-                hadCatCache = true;
-                say("Categorias do cache - atualizando painel...");
+                say("Categorias prontas (cache)");
+                if (!bgReload_.busy.load()) startBackgroundReload(url);
+                return true;
             }
         }
         {
             XtreamAcct acct; Playlist xp; std::string msg;
-            if (!hadCatCache) {
-                say("Carregando categorias...");
-                pf.busy("Carregando categorias...");
-            }
+            say("Carregando categorias...");
+            pf.busy("Carregando categorias...");
             int r = xtreamConnect([&](const std::string &u, std::string &b) { return pf.httpGet(u, b); }, url, acct, xp, msg,
                                   [&]() { return pf.lastHttpStatus(); }, 3, 200);
             if (xtLog) xtLog("xtream-conectar resultado=" + std::to_string(r) + " http=" + std::to_string(pf.lastHttpStatus()) + (r >= 2 ? " | " + msg : std::string()));
             if (r == 1) { clearXtream(); useXtream(acct, std::move(xp)); return true; }
-            if (hadCatCache) return true;   // rede falhou: fica com o cache
             if (r == 3 && useCache) {
                 clearXtream();
                 if (loadCached(url) == 1) { say("Painel sem resposta - usando a copia salva da lista"); return true; }
@@ -1058,6 +1057,8 @@ struct App {
         if (!cv[idx].unloaded()) return true;
         if (list.channels.size() + list.movies.size() + list.seriesInfo.size() > kXtDropAt) dropLoaded();
         Category &c = cv[idx];
+        // Prefetch usa a mesma rede: para para a categoria do usuario abrir na hora
+        stopPrefetch(0.12);
         say("Carregando \"" + c.name + "\"...");
         pf.busy("Carregando \"" + c.name + "\"...");
         const char *action = t == Tab::Channels ? "get_live_streams" : t == Tab::Movies ? "get_vod_streams" : "get_series";
@@ -1159,6 +1160,10 @@ struct App {
     std::shared_ptr<PfShared> pfs_;
     std::thread pfTh_;
 
+    void prefetchMaybeStart() {
+        if (prefetchDeferFrames <= 0) return;
+        if (--prefetchDeferFrames == 0) startPrefetch();
+    }
     void startPrefetch() {
         if (!prefetch || !xt.active) return;
         struct Job { Tab t; int idx; std::string id; };
@@ -1201,10 +1206,11 @@ struct App {
         if (pfTh_.joinable()) { if (pfs_->finished) pfTh_.join(); else pfTh_.detach(); }
         pfs_.reset();
     }
-    bool prefetching() const { return curActive_ || (pfs_ && !(pfs_->finished && pfs_->done >= pfs_->total)); }
+    bool prefetching() const { if (prefetchDeferFrames > 0) return true; return curActive_ || (pfs_ && !(pfs_->finished && pfs_->done >= pfs_->total)); }
     size_t loadedCount() const { return list.channels.size() + list.movies.size() + list.seriesInfo.size(); }
     // Thread principal, uma vez por quadro no menu. true = algo novo na lista (redesenhar).
     bool prefetchTick() {
+        prefetchMaybeStart();  // testes e loop: avanca o atraso e inicia o prefetch
         if (!pfs_ || !xt.active) return false;
         if (curActive_) {                                       // continua a categoria em andamento (fatia de ~10 ms)
             bool fin = applySlice(0.010);

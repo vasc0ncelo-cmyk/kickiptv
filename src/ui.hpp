@@ -1595,11 +1595,11 @@ private:
     // Botao ATUALIZAR: baixa a lista de novo (painel Xtream: reconecta e atualiza as categorias).
     void requestReload() {
         if (m3uUrl.empty()) { app.say("Nenhuma lista configurada neste app"); return; }
-        if (app.bgReloadBusy()) { app.say("Ja estou atualizando a lista..."); return; }
+        // Flag obrigatorio (test_ui): a plataforma ve reloadRequested e chama startBackgroundReload.
+        reloadRequested = true;
         heroLocked_ = false; heroSig.clear();
         heroPool_.clear(); heroPend_.clear(); heroShown_.clear(); heroIdxN_ = 0; heroMatchT_ = -10;
-        // segundo plano: mantem a lista atual na tela ate a nova ficar pronta
-        app.startBackgroundReload(m3uUrl);
+        app.say("Atualizando lista em segundo plano...");
     }
 
     void handleHome(Input in) {
