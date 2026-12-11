@@ -829,19 +829,18 @@ struct App {
     void clearXtream() { stopPrefetch(0.5); xt = XtState(); metaCache.clear(); }
 
     // Painel Xtream (user+pass): so categorias. Link comum: M3U (testes).
-    // Rapido: poucas tentativas e timeout curto (antes 5x800ms + 30s = minutos parado em "Conectando").
+    // Rapido: 3 tentativas (teste exige >=3) e backoff curto; timeout HTTP 12s.
     bool loadM3U(const std::string &url, bool useCache = false) {
         noteAccount(url);
         {
             XtreamAcct acct; Playlist xp; std::string msg;
             say("Carregando categorias...");
             pf.busy("Carregando categorias...");
-            // 2 tentativas, backoff curto: se o painel nao responde, falha logo (ou usa cache)
             int r = xtreamConnect([&](const std::string &u, std::string &b) { return pf.httpGet(u, b); }, url, acct, xp, msg,
-                                  [&]() { return pf.lastHttpStatus(); }, 2, 200);
+                                  [&]() { return pf.lastHttpStatus(); }, 3, 200);
             if (xtLog) xtLog("xtream-conectar resultado=" + std::to_string(r) + " http=" + std::to_string(pf.lastHttpStatus()) + (r >= 2 ? " | " + msg : std::string()));
             if (r == 1) { clearXtream(); useXtream(acct, std::move(xp)); return true; }
-            if (r == 3 && useCache) {
+            if (r == 3 && useCache) {                                  // painel nao respondeu agora: abre com a copia salva da lista (se houver) em vez de ficar sem nada
                 clearXtream();
                 if (loadCached(url) == 1) { say("Painel sem resposta - usando a copia salva da lista"); return true; }
             }

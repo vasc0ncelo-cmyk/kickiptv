@@ -802,7 +802,6 @@ struct UI {
             if (app.loadM3U(urls[i], true)) {
                 m3uUrl = urls[i];
                 app.pf.saveSetting("m3u", urls[i]);
-                // garante fonte IPTV (play direto, categorias do painel)
                 if (app.list.xtream || app.xt.active) {
                     app.srcMode = "iptv";
                     app.pf.saveSetting("srcmode", "iptv");
@@ -810,7 +809,6 @@ struct UI {
                 }
                 return;
             }
-            // falhou: so tenta a proxima se ainda nao havia lista escolhida
             if (!m3uUrl.empty()) break;
         }
     }
