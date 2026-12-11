@@ -4682,13 +4682,13 @@ int main() {
         }
     }
     trace("intro-ok");
-    ui.showDonateSplash();                    // antes de qualquer coisa: QR Code de doacao (X vermelho / O fecha)
+    ui.showDonateSplash();                    // antes de qualquer coisa: popup com o QR Code de doacao (X vermelho / O fecha)
     pf.progressTick = [&]() -> bool {         // durante o download da lista: redesenha o status e deixa cancelar com O
         if (sysWantsStop()) { g_quitting = true; return true; }      // PS: para o download da lista agora
         presentMenu();
         pin.poll();
         if (ui.donateSplash) {                // QR de doacao na abertura: X ou O so fecham o aviso (nao cancelam o download da lista)
-            if (pin.pending & (B_CROSS | B_CIRCLE)) { pin.pending &= ~(B_CROSS | B_CIRCLE); ui.screen = Screen::Home; ui.donateSplash = false; }
+            if (pin.pending & (B_CROSS | B_CIRCLE)) { pin.pending &= ~(B_CROSS | B_CIRCLE); ui.donateSplash = false; }
             return false;
         }
         if (pin.pending & B_CIRCLE) { pin.pending &= ~B_CIRCLE; return true; }

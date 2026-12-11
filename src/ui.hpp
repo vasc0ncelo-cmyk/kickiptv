@@ -564,7 +564,7 @@ struct UI {
     std::string donateUrl = kDonateUrl, donatePix = kDonatePixKey;   // (testes podem trocar)
     bool hasDonate() const { return !donateUrl.empty(); }
     bool donateSplash = false;                       // QR de doacao na abertura do app (fecha com X ou O)
-    void showDonateSplash() { if (hasDonate()) { screen = Screen::Donate; donateSplash = true; } }
+    void showDonateSplash() { if (hasDonate()) donateSplash = true; }
     // carrossel do Inicio: filmes e series do catalogo (a Kick aparece so no atalho KICK TV, nunca aqui)
     //  logo = poster | backdrop = imagem larga do painel (vazio = nao tem) | plot = sinopse | key = "m:<id>" (filme) para pedir o backdrop ao painel
     struct HeroItem { int kind = 1; std::string title, sub, logo, cat, key, backdrop, plot, tlogo; uint32_t idx = 0; bool infoDone = false, logoDone = false; };   // kind: 1 filme, 2 serie
@@ -601,8 +601,8 @@ struct UI {
     // rapido por muito tempo -> sobe um nivel (ate fxMax). Devolve true se o nivel mudou.
     bool fxReport(double cost) {
         fxEma_ = fxEma_ * 0.9 + cost * 0.1;
-        const bool cool = animT - fxChangeT_ > 6.0;
-        if (fxEma_ > 0.055) { fxFast_ = 0; if (++fxSlow_ >= 24 && cool && fxLevel > 0) { fxLevel--; fxSlow_ = 0; fxChangeT_ = animT; fxEma_ = 0.03; return true; } }
+        const bool cool = animT - fxChangeT_ > 3.0;
+        if (fxEma_ > 0.045) { fxFast_ = 0; if (++fxSlow_ >= 16 && cool && fxLevel > 0) { fxLevel--; fxSlow_ = 0; fxChangeT_ = animT; fxEma_ = 0.03; return true; } }
         else if (fxEma_ < 0.022) { fxSlow_ = 0; if (++fxFast_ >= 900 && animT - fxChangeT_ > 40.0 && fxLevel < fxMax) { fxLevel++; fxFast_ = 0; fxChangeT_ = animT; return true; } }
         else { if (fxSlow_ > 0) fxSlow_--; fxFast_ = 0; }
         return false;
@@ -1392,9 +1392,10 @@ struct UI {
 
     void handle(Input in) { handleImpl(in); }
     void handleImpl(Input in) {
+        if (donateSplash) { if (in == Input::Back || in == Input::Confirm) donateSplash = false; return; }      // aviso de doacao (popup): X ou O fecha; o resto espera
         if (in == Input::Fav) { if (screen == Screen::Kick) kickToggleFav(); else if (screen == Screen::Source) sourceRemove(); return; }
         if (screen == Screen::Detail) { handleDetail(in); return; }
-        if (screen == Screen::Donate) { if (in == Input::Back || in == Input::Confirm) { screen = Screen::Home; donateSplash = false; } return; }
+        if (screen == Screen::Donate) { if (in == Input::Back || in == Input::Confirm) screen = Screen::Home; return; }
         if (screen == Screen::Source) { handleSource(in); return; }
         if (in == Input::Extra) { startSearch(); return; }
         if (screen == Screen::Help) {
@@ -1477,6 +1478,41 @@ struct UI {
         if (dbg) dbg("ui-corpo-ok");
         if (screen != Screen::Detail) renderFooter(r);      // a pagina de detalhes desenha o proprio rodape
         if (dbg) dbg("ui-rodape-ok");
+        if (donateSplash) renderDonatePopup(r);
+    }
+    // Popup de doacao na abertura: escurece a tela e mostra um cartao com o QR Code (X vermelho fecha)
+    void renderDonatePopup(Renderer &r) {
+        using namespace theme;
+        const int W = r.width(), H = r.height();
+        r.fillRect(0, 0, W, H, 0xD8000000);
+        const int cw = 1180, ch = 600, cx = (W - cw) / 2, cy = (H - ch) / 2;
+        uiGlow(r, cx, cy, cw, ch, 30, GREEN, 18, pk(90), false);
+        r.roundRect(cx, cy, cw, ch, 30, 0xFF121212);
+        QrCode q;
+        const bool ok = qrEncode(donateUrl, q);
+        const int quiet = 4, box = 440, bx = cx + 60, by = cy + (ch - box) / 2;
+        r.roundRect(bx, by, box, box, 22, 0xFFFFFFFF);
+        if (ok) {
+            const int scale = box / (q.size + 2 * quiet);
+            const int qs = scale * q.size, ox = bx + (box - qs) / 2, oy = by + (box - qs) / 2;
+            for (int y = 0; y < q.size; y++)
+                for (int x = 0; x < q.size;) {
+                    if (!q.dark(x, y)) { x++; continue; }
+                    int e = x; while (e < q.size && q.dark(e, y)) e++;
+                    r.fillRect(ox + x * scale, oy + y * scale, (e - x) * scale, scale, 0xFF000000);
+                    x = e;
+                }
+        } else uiCenterHeavy(r, bx + box / 2, by + box / 2 - 16, "QR indisponivel", 0xFF000000, 28);
+        const int tx = bx + box + 60;
+        uiHeavy(r, tx, cy + 120, "Faça uma doação!", GREEN, 44);
+        uiText(r, tx, cy + 190, "Fazer tudo sozinho dá muito trabalho.", TEXT, 26);
+        uiText(r, tx, cy + 232, "Sua doação ajuda no desenvolvimento do app.", TEXT, 26);
+        uiText(r, tx, cy + 274, "Aponte a câmera do celular para o QR Code. Obrigado!", SOFT, 22);
+        uiText(r, tx, cy + 340, uiFit(r, donateUrl, 24, cx + cw - 40 - tx), GREEN, 24, true);
+        const int bw = 120, bh = 56, bx2 = cx + cw - 30 - bw, by2 = cy + 28;      // botao vermelho com X
+        r.roundRect(bx2, by2, bw, bh, 16, RED);
+        for (int k = -11; k <= 11; k++) { r.fillRect(bx2 + 34 + k, by2 + bh / 2 + k - 2, 5, 5, 0xFFFFFFFF); r.fillRect(bx2 + 34 + k, by2 + bh / 2 - k - 2, 5, 5, 0xFFFFFFFF); }
+        uiHeavy(r, bx2 + 56, by2 + 10, "Fechar", 0xFFFFFFFF, 26);
     }
 
 private:
@@ -1874,20 +1910,9 @@ private:
                 }
         } else uiCenterHeavy(r, bx + box / 2, by + box / 2 - 16, "QR indisponivel", 0xFF000000, 32);
         const int tx = 880;
-        if (donateSplash) {
-            uiHeavy(r, tx, 268, "Faça uma doação!", GREEN, 44);
-            uiText(r, tx, 330, "Fazer tudo sozinho dá muito trabalho.", TEXT, 28);
-            uiText(r, tx, 372, "Sua doação ajuda no desenvolvimento do app. Obrigado!", SOFT, 24);
-            const int cw = 190, ch = 64, cx = W - 73 - cw, cy = 70;          // botão vermelho "X" para fechar
-            r.roundRect(cx, cy, cw, ch, 16, RED);
-            // (a fonte pode nao ter o simbolo: o X e desenhado com quadradinhos nas duas diagonais)
-            for (int k = -13; k <= 13; k++) { r.fillRect(cx + 44 + k, cy + 32 + k - 2, 5, 5, 0xFFFFFFFF); r.fillRect(cx + 44 + k, cy + 32 - k - 2, 5, 5, 0xFFFFFFFF); }
-            uiHeavy(r, cx + 78, cy + 14, "Fechar", 0xFFFFFFFF, 30);
-        } else {
-            uiHeavy(r, tx, 268, "Gostou do app?", GREEN, 44);
-            uiText(r, tx, 330, "Ajude a manter e melhorar o Kick IPTV.", TEXT, 28);
-            uiText(r, tx, 372, "A contribuicao e opcional, mas ajuda muito. Obrigado!", SOFT, 24);
-        }
+        uiHeavy(r, tx, 268, "Gostou do app?", GREEN, 44);
+        uiText(r, tx, 330, "Ajude a manter e melhorar o Kick IPTV.", TEXT, 28);
+        uiText(r, tx, 372, "A contribuicao e opcional, mas ajuda muito. Obrigado!", SOFT, 24);
         static const char *steps[3] = {"1.  Abra a camera do celular", "2.  Aponte para o QR Code ao lado", "3.  Escolha o valor e pague com Pix"};
         for (int i = 0; i < 3; i++) {
             r.roundRect(tx, 450 + i * 74, 56, 56, 28, GREEN);
@@ -2202,7 +2227,7 @@ private:
         using namespace theme;
         const int W = r.width(), cy = 1043;
         std::vector<std::pair<std::string, std::string>> hints;
-        if (screen == Screen::Donate) { if (donateSplash) hints = {{"X", "Fechar"}}; else hints = {{"O", "Voltar"}}; }
+        if (screen == Screen::Donate) hints = {{"O", "Voltar"}};
         else if (screen == Screen::Source) hints = {{"X", "Selecionar"}, {"[]", "Remover"}, {"O", "Voltar"}};
         else if (screen == Screen::Home) hints = {{"D-pad", "Navegar"}, {"X", "Selecionar"}};
         else if (browsable(tab) && !inItems) hints = {{"L1/R1", "Abas"}, {"X", "Abrir"}, {"O", "Início"}};
