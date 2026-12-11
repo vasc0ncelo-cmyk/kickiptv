@@ -563,6 +563,8 @@ struct UI {
     int homeCol3 = 0;         // linha 3: 0 = comandos e ajuda, 1 = apoiar o app
     std::string donateUrl = kDonateUrl, donatePix = kDonatePixKey;   // (testes podem trocar)
     bool hasDonate() const { return !donateUrl.empty(); }
+    bool donateSplash = false;                       // QR de doacao na abertura do app (fecha com X ou O)
+    void showDonateSplash() { if (hasDonate()) { screen = Screen::Donate; donateSplash = true; } }
     // carrossel do Inicio: filmes e series do catalogo (a Kick aparece so no atalho KICK TV, nunca aqui)
     //  logo = poster | backdrop = imagem larga do painel (vazio = nao tem) | plot = sinopse | key = "m:<id>" (filme) para pedir o backdrop ao painel
     struct HeroItem { int kind = 1; std::string title, sub, logo, cat, key, backdrop, plot, tlogo; uint32_t idx = 0; bool infoDone = false, logoDone = false; };   // kind: 1 filme, 2 serie
@@ -1392,7 +1394,7 @@ struct UI {
     void handleImpl(Input in) {
         if (in == Input::Fav) { if (screen == Screen::Kick) kickToggleFav(); else if (screen == Screen::Source) sourceRemove(); return; }
         if (screen == Screen::Detail) { handleDetail(in); return; }
-        if (screen == Screen::Donate) { if (in == Input::Back || in == Input::Confirm) screen = Screen::Home; return; }
+        if (screen == Screen::Donate) { if (in == Input::Back || in == Input::Confirm) { screen = Screen::Home; donateSplash = false; } return; }
         if (screen == Screen::Source) { handleSource(in); return; }
         if (in == Input::Extra) { startSearch(); return; }
         if (screen == Screen::Help) {
@@ -1872,9 +1874,20 @@ private:
                 }
         } else uiCenterHeavy(r, bx + box / 2, by + box / 2 - 16, "QR indisponivel", 0xFF000000, 32);
         const int tx = 880;
-        uiHeavy(r, tx, 268, "Gostou do app?", GREEN, 44);
-        uiText(r, tx, 330, "Ajude a manter e melhorar o Kick IPTV.", TEXT, 28);
-        uiText(r, tx, 372, "A contribuicao e opcional, mas ajuda muito. Obrigado!", SOFT, 24);
+        if (donateSplash) {
+            uiHeavy(r, tx, 268, "Faça uma doação!", GREEN, 44);
+            uiText(r, tx, 330, "Fazer tudo sozinho dá muito trabalho.", TEXT, 28);
+            uiText(r, tx, 372, "Sua doação ajuda no desenvolvimento do app. Obrigado!", SOFT, 24);
+            const int cw = 190, ch = 64, cx = W - 73 - cw, cy = 70;          // botão vermelho "X" para fechar
+            r.roundRect(cx, cy, cw, ch, 16, RED);
+            // (a fonte pode nao ter o simbolo: o X e desenhado com quadradinhos nas duas diagonais)
+            for (int k = -13; k <= 13; k++) { r.fillRect(cx + 44 + k, cy + 32 + k - 2, 5, 5, 0xFFFFFFFF); r.fillRect(cx + 44 + k, cy + 32 - k - 2, 5, 5, 0xFFFFFFFF); }
+            uiHeavy(r, cx + 78, cy + 14, "Fechar", 0xFFFFFFFF, 30);
+        } else {
+            uiHeavy(r, tx, 268, "Gostou do app?", GREEN, 44);
+            uiText(r, tx, 330, "Ajude a manter e melhorar o Kick IPTV.", TEXT, 28);
+            uiText(r, tx, 372, "A contribuicao e opcional, mas ajuda muito. Obrigado!", SOFT, 24);
+        }
         static const char *steps[3] = {"1.  Abra a camera do celular", "2.  Aponte para o QR Code ao lado", "3.  Escolha o valor e pague com Pix"};
         for (int i = 0; i < 3; i++) {
             r.roundRect(tx, 450 + i * 74, 56, 56, 28, GREEN);
@@ -2189,7 +2202,7 @@ private:
         using namespace theme;
         const int W = r.width(), cy = 1043;
         std::vector<std::pair<std::string, std::string>> hints;
-        if (screen == Screen::Donate) hints = {{"O", "Voltar"}};
+        if (screen == Screen::Donate) { if (donateSplash) hints = {{"X", "Fechar"}}; else hints = {{"O", "Voltar"}}; }
         else if (screen == Screen::Source) hints = {{"X", "Selecionar"}, {"[]", "Remover"}, {"O", "Voltar"}};
         else if (screen == Screen::Home) hints = {{"D-pad", "Navegar"}, {"X", "Selecionar"}};
         else if (browsable(tab) && !inItems) hints = {{"L1/R1", "Abas"}, {"X", "Abrir"}, {"O", "Início"}};

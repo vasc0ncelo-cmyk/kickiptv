@@ -4682,10 +4682,15 @@ int main() {
         }
     }
     trace("intro-ok");
+    ui.showDonateSplash();                    // antes de qualquer coisa: QR Code de doacao (X vermelho / O fecha)
     pf.progressTick = [&]() -> bool {         // durante o download da lista: redesenha o status e deixa cancelar com O
         if (sysWantsStop()) { g_quitting = true; return true; }      // PS: para o download da lista agora
         presentMenu();
         pin.poll();
+        if (ui.donateSplash) {                // QR de doacao na abertura: X ou O so fecham o aviso (nao cancelam o download da lista)
+            if (pin.pending & (B_CROSS | B_CIRCLE)) { pin.pending &= ~(B_CROSS | B_CIRCLE); ui.screen = Screen::Home; ui.donateSplash = false; }
+            return false;
+        }
         if (pin.pending & B_CIRCLE) { pin.pending &= ~B_CIRCLE; return true; }
         // OPTIONS nao cancela/fecha mais
         return false;
@@ -5698,7 +5703,7 @@ int main() {
                 const bool okRes = app.addonResolve(url, opts, rerr, [&]() -> bool {
                     presentWait();
                     return player.cancelCb && player.cancelCb();
-                });
+                }, title);
                 if (okRes) {
                     std::set<std::string> badHosts;                      // servidor que ja recusou: os outros links dele nao adiantam (429/403/queda)
                     for (int round = 0; round < 2 && okRes; round++) {
@@ -5716,7 +5721,7 @@ int main() {
                         if (!player.failed || player.cancelled || round == 1) break;
                         // todos os links diretos falharam: tenta de novo, agora com os servidores ruins no fim da fila e o torrent convertido (se configurado)
                         std::vector<addons::StreamOpt> o2; std::string e2;
-                        if (!app.addonResolve(url, o2, e2, [&]() -> bool { presentWait(); return player.cancelCb && player.cancelCb(); })) { if (e2 == "Cancelado") player.cancelled = true; break; }
+                        if (!app.addonResolve(url, o2, e2, [&]() -> bool { presentWait(); return player.cancelCb && player.cancelCb(); }, title)) { if (e2 == "Cancelado") player.cancelled = true; break; }
                         std::vector<addons::StreamOpt> fresh;
                         for (auto &x : o2) if (!badHosts.count(urlHostOnly(x.url))) fresh.push_back(x);
                         if (fresh.empty()) break;
