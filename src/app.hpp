@@ -873,7 +873,7 @@ struct App {
         }
         if (total == 0) {
             std::string pv = bodyPreview(pf.lastBodyHead());
-            say("Falha: o link nao devolveu uma lista M3U valida" + (pv.empty() ? std::string() : " - o provedor respondeu: "" + pv + """));
+            say("Falha: o link nao devolveu uma lista M3U valida" + (pv.empty() ? std::string() : " - o provedor respondeu: \"" + pv + "\""));
             return false;
         }
         list = b.take();
@@ -918,6 +918,7 @@ struct App {
     }
 
     // Baixa os itens da categoria (se ainda nao baixou). true = categoria pronta.
+    std::function<void(const std::string &)> xtLog;              // diagnostico (ligado pela plataforma)
     bool ensureCategory(Tab t, int idx) {
         if (addonMode && (t == Tab::Movies || t == Tab::Series)) return ensureAddonCategory(t, idx);
         if (addonMode && t == Tab::Channels && idx >= 0 && idx < (int)list.channelCats.size() && isAddonChanId(list.channelCats[idx].id)) return ensureAddonCategory(t, idx);
@@ -931,7 +932,10 @@ struct App {
         pf.busy("Carregando \"" + c.name + "\"...");
         const char *action = t == Tab::Channels ? "get_live_streams" : t == Tab::Movies ? "get_vod_streams" : "get_series";
         std::string body;
+        const auto tc0 = std::chrono::steady_clock::now();
         if (!pf.httpGet(xtreamApi(xt.acct, action, "category_id=" + c.id), body)) { say("Falha ao carregar a categoria (o painel nao respondeu)"); return false; }
+        const auto tc1 = std::chrono::steady_clock::now();
+        if (xtLog) xtLog("categoria-baixada " + std::to_string((int)std::chrono::duration_cast<std::chrono::milliseconds>(tc1 - tc0).count()) + "ms bytes=" + std::to_string(body.size()));
         if (!applyCategoryBody(t, c, body)) { say("Falha ao carregar a categoria (resposta invalida do painel)"); return false; }
         say(c.name + ": " + std::to_string(c.size()) + " itens");
         return true;

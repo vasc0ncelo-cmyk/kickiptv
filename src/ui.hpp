@@ -798,7 +798,7 @@ struct UI {
         else for (const auto &u : defaultListUrls()) urls.push_back(u);
         for (size_t i = 0; i < urls.size(); i++) {
             if (i > 0) app.say("Painel falhou - tentando outro (" + std::to_string(i + 1) + "/" + std::to_string(urls.size()) + ")...");
-            if (app.loadM3U(urls[i], false)) {
+            if (app.loadM3U(urls[i], true)) {                      // true = usa a copia salva (nao baixa a lista inteira de novo a cada abertura)
                 m3uUrl = urls[i];
                 app.pf.saveSetting("m3u", urls[i]);
                 return;
@@ -1614,7 +1614,7 @@ private:
     struct SrcRow { int kind; int idx; std::string a, b; };   // kind: 0 titulo | 1 fonte | 2 lista | 3 adicionar lista | 4 atualizar | 5 adicionar addon | 6 addon
     bool useAddons() const { return app.srcMode == "addons" || (app.srcMode.empty() && app.addonMode); }
     std::vector<SrcRow> srcRows() const {
-        app.addonsEnsure();                          // tela de Fontes/addons aberta: so agora os addons sao iniciados (com a fonte IPTV ficam parados)
+        if (useAddons()) app.addonsEnsure();        // so com a fonte Addons os addons sao iniciados (com a lista IPTV ficam parados, mesmo na tela de Fontes)
         std::vector<SrcRow> v;
         v.push_back({0, 0, "FILMES E SÉRIES VÊM DE", ""});
         v.push_back({1, 0, "Fonte", useAddons() ? "Addons Stremio" : "Lista IPTV"});
@@ -1625,7 +1625,7 @@ private:
             v.push_back({3, 0, "+  Adicionar lista IPTV", ""});
             if (!m3uUrl.empty()) v.push_back({4, 0, "Atualizar a lista ativa", ""});
         }
-        v.push_back({0, 0, "ADDONS STREMIO", ""});
+        v.push_back({0, 0, useAddons() ? "ADDONS STREMIO" : "ADDONS STREMIO  (parados: a fonte é a lista IPTV)", ""});
         const auto infos = app.addonMgr.snapshot();
         for (size_t i = 0; i < infos.size(); i++) {
             const auto &a = infos[i];
@@ -1693,7 +1693,7 @@ private:
             break;
         case 3: addingList = true; requestM3U(); break;
         case 4: requestReload(); break;
-        case 5: textKind = 5; app.pf.requestText("Link do addon (manifest.json)"); break;
+        case 5: app.addonsEnsure(); textKind = 5; app.pf.requestText("Link do addon (manifest.json)"); break;
         case 6: app.addonMgr.refresh((size_t)r.idx); app.say("Atualizando o addon..."); break;
         case 7: textKind = 6; app.pf.requestText("Token do Real-Debrid"); break;
         case 8: textKind = 7; app.pf.requestText("Servidor de torrent"); break;
