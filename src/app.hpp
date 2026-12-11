@@ -142,12 +142,11 @@ struct App {
     // Lista IPTV e addons NAO se misturam: com a fonte "Lista IPTV" os addons nem sao iniciados (nenhuma consulta de rede). Eles so ligam quando
     // o usuario escolhe a fonte Addons ou abre as configuracoes de addons (addonsEnsure).
     bool addonsRunning_ = false;
-    void addonsStart(int delayMs = 4000) {
-        const std::string sm = pf.loadSetting("srcmode");
-        if (sm == "iptv" || (sm != "addons" && !pf.loadSetting("m3u").empty())) return;
-        addonsRunning_ = true; addonsStartReal(delayMs);
+    void addonsStart(int /*delayMs*/ = 4000) {
+        // Addons / Stremio permanentemente desabilitados
+        return;
     }
-    void addonsEnsure() { if (!addonsRunning_) { addonsRunning_ = true; addonsStartReal(0); } }
+    void addonsEnsure() { /* addons desabilitados */ }
     void addonsStartReal(int delayMs) {
         Platform *plat = &pf;
         addons::Fetch fetch = [plat](const std::string &u, std::string &b, size_t cap) { return plat->httpGetCapped(u, b, cap); };
@@ -775,22 +774,18 @@ struct App {
 
     // Torrent -> HTTP (configuracao guardada: token do Real-Debrid e/ou endereco do servidor de torrent)
     std::string rdToken_, torrentServer_; bool torrentCfgLoaded_ = false;
-    void loadTorrentCfg() { if (torrentCfgLoaded_) return; torrentCfgLoaded_ = true; rdToken_ = pf.loadSetting("rdtoken"); torrentServer_ = pf.loadSetting("tserver"); }
+    void loadTorrentCfg() { if (torrentCfgLoaded_) return; torrentCfgLoaded_ = true; rdToken_.clear(); torrentServer_.clear(); /* Real-Debrid / AllDebrid / servidor torrent desabilitados */ }
     const std::string &rdToken() { loadTorrentCfg(); return rdToken_; }
     const std::string &torrentServer() { loadTorrentCfg(); return torrentServer_; }
-    void setRdToken(const std::string &raw) {
+    void setRdToken(const std::string &) {
         loadTorrentCfg();
-        std::string t; for (unsigned char c : raw) if (c > 32 && c < 127) t += (char)c;           // token: so caracteres visiveis
-        if (t.size() > 200) t.resize(200);
-        rdToken_ = t; pf.saveSetting("rdtoken", t);
-        say(t.empty() ? "Servico de torrent removido" : (t.compare(0, 3, "ad:") == 0 ? "AllDebrid salvo" : "Real-Debrid salvo"));
+        rdToken_.clear(); pf.saveSetting("rdtoken", "");
+        // Real-Debrid / AllDebrid desabilitados
     }
-    void setTorrentServer(const std::string &raw) {
+    void setTorrentServer(const std::string &) {
         loadTorrentCfg();
-        const std::string t = raw.find_first_not_of(" \t\r\n") == std::string::npos ? std::string() : t2h::normServer(raw);
-        if (t.empty() && raw.find_first_not_of(" \t\r\n") != std::string::npos) { say("Endereco do servidor invalido"); return; }
-        torrentServer_ = t; pf.saveSetting("tserver", t);
-        say(t.empty() ? "Servidor de torrent removido" : "Servidor de torrent salvo: " + t);
+        torrentServer_.clear(); pf.saveSetting("tserver", "");
+        // Servidor de torrent desabilitado
     }
 
     bool addonMeta(size_t addonIdx, const std::string &type, const std::string &id, std::string &key) {

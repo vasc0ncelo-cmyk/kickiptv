@@ -774,8 +774,9 @@ struct UI {
             if (m3uUrl.empty() && !d.empty()) m3uUrl = d.front();
             saveLists(); app.pf.saveSetting("m3useed", "1");
         }
-        app.srcMode = app.pf.loadSetting("srcmode");
-        if (app.srcMode != "iptv" && app.srcMode != "addons") app.srcMode = m3uUrl.empty() ? "addons" : "iptv";   // sem escolha salva: lista IPTV se houver uma; senao addons
+        app.srcMode = "iptv";  // forçado: só lista IPTV / painel Xtream (addons desabilitados)
+        app.pf.saveSetting("srcmode", "iptv");
+        app.addonMode = false;
     }
     static constexpr size_t kMaxLists = 8;
     void saveLists() { std::string s; for (auto &u : m3uLists) s += u + "\n"; app.pf.saveSetting("m3ulists", s); }
@@ -1285,15 +1286,10 @@ struct UI {
     // texto confirmado no teclado
     void onText(const std::string &raw) {
         int kind = textKind; textKind = 0;
-        if (kind == 5) {                                       // link de addon Stremio
-            std::string t = raw; size_t a = t.find_first_not_of(" \t\r\n"), b = t.find_last_not_of(" \t\r\n");
-            t = a == std::string::npos ? "" : t.substr(a, b - a + 1);
-            if (t.empty()) return;
-            if (app.addonAdd(t) && app.srcMode == "iptv") app.say("Addon adicionado. Para usar, escolha a fonte Addons");
+        if (kind == 5 || kind == 6 || kind == 7) {
+            // addons / Real-Debrid / AllDebrid / servidor de torrent desabilitados
             return;
         }
-        if (kind == 6) { app.setRdToken(raw); return; }                      // token do Real-Debrid (vazio = remove)
-        if (kind == 7) { app.setTorrentServer(raw); return; }                // servidor de torrent -> HTTP (vazio = remove)
         if (kind == 2) {
             const bool adding = addingList; addingList = false;
             if (adding && raw.find_first_not_of(" \t\r\n") == std::string::npos) return;     // adicionar sem digitar nada: ignora
@@ -1639,33 +1635,18 @@ private:
         if (homeRow != 3 || !hasDonate()) homeCol3 = 0;
     }
 
-    // ---------- Tela "Fontes": escolher entre Lista IPTV e Addons, trocar a lista IPTV e gerenciar os addons ----------
-    struct SrcRow { int kind; int idx; std::string a, b; };   // kind: 0 titulo | 1 fonte | 2 lista | 3 adicionar lista | 4 atualizar | 5 adicionar addon | 6 addon
-    bool useAddons() const { return app.srcMode == "addons" || (app.srcMode.empty() && app.addonMode); }
+    // ---------- Tela "Fontes": somente Lista IPTV / painel Xtream (addons, Stremio, torrent e debrid desabilitados) ----------
+    struct SrcRow { int kind; int idx; std::string a, b; };   // kind: 0 titulo | 2 lista | 3 adicionar lista | 4 atualizar
+    bool useAddons() const { return false; }  // addons/Stremio permanentemente desabilitados
     std::vector<SrcRow> srcRows() const {
-        if (useAddons()) app.addonsEnsure();        // so com a fonte Addons os addons sao iniciados (com a lista IPTV ficam parados, mesmo na tela de Fontes)
         std::vector<SrcRow> v;
-        v.push_back({0, 0, "FILMES E SÉRIES VÊM DE", ""});
-        v.push_back({1, 0, "Fonte", useAddons() ? "Addons Stremio (filmes/series)" : "Lista IPTV (canais+filmes+series)"});
-        v.push_back({0, 0, "LISTAS IPTV", ""});
+        v.push_back({0, 0, "LISTAS IPTV / PAINEL XTREAM", ""});
         if (listLocked()) v.push_back({4, 0, "Lista do app (fixa)", "Atualizar"});
         else {
             for (size_t i = 0; i < m3uLists.size(); i++) v.push_back({2, (int)i, "Lista IPTV " + std::to_string(i + 1), m3uLists[i] == m3uUrl ? "ativa" : ""});   // so o numero: o endereco (usuario/senha) fica salvo mas nunca aparece
             v.push_back({3, 0, "+  Adicionar lista IPTV", ""});
             if (!m3uUrl.empty()) v.push_back({4, 0, "Atualizar a lista ativa", ""});
         }
-        v.push_back({0, 0, useAddons() ? "ADDONS STREMIO" : "ADDONS STREMIO  (parados: a fonte é a lista IPTV)", ""});
-        const auto infos = app.addonMgr.snapshot();
-        for (size_t i = 0; i < infos.size(); i++) {
-            const auto &a = infos[i];
-            std::string st = a.state == addons::Ready ? (a.hasCatalog ? std::to_string(a.catalogs.size()) + " catálogos" : (a.hasStream ? "links de vídeo" : "ok"))
-                           : a.state == addons::Failed ? "falhou" : "carregando...";
-            v.push_back({6, (int)i, a.name.empty() ? addons::hostOf(a.url) : a.name, st});
-        }
-        v.push_back({5, 0, "+  Adicionar addon", ""});
-        v.push_back({0, 0, "TORRENT PARA HTTP  (para addons que só entregam torrent)", ""});
-        v.push_back({7, 0, "Real-Debrid / AllDebrid (chave da API; AllDebrid: ad:CHAVE)", app.rdToken().empty() ? "não configurado" : "configurado"});
-        v.push_back({8, 0, "Servidor de torrent na rede (IP:porta)", app.torrentServer().empty() ? "não configurado" : app.torrentServer()});
         return v;
     }
     static constexpr int kSrcVisible = 10;
@@ -1677,13 +1658,13 @@ private:
         if (top < srcScroll) srcScroll = top;
         if (srcCur >= srcScroll + kSrcVisible) srcScroll = srcCur - kSrcVisible + 1;
     }
-    void setSourceMode(bool addons) {
+    void setSourceMode(bool /*addons*/) {
+        // Addons/Stremio desabilitados: sempre força modo IPTV / painel Xtream
         const bool wasAddons = app.addonMode;
-        app.srcMode = addons ? "addons" : "iptv"; app.pf.saveSetting("srcmode", app.srcMode);
-        if (addons) app.addonsEnsure();
+        app.srcMode = "iptv"; app.pf.saveSetting("srcmode", "iptv");
         app.addonResetSig();
         resetBrowse();
-        if (addons) {
+        if (false) {
             app.say("Fonte: Addons Stremio");
             bool anyCat = false; for (auto &a : app.addonMgr.snapshot()) if (a.state == addons::Ready && a.hasCatalog) anyCat = true;
             if (!anyCat) app.say("Fonte: Addons - nenhum addon com catálogo carregado ainda (adicione um abaixo)");
@@ -1698,48 +1679,41 @@ private:
     void handleSource(Input in) {
         if (textKind == 0) addingList = false;
         auto rows = srcRows();
-        if (srcCur < 0 || srcCur >= (int)rows.size() || rows[srcCur].kind == 0) { srcCur = 1; }
+        if (srcCur < 0 || srcCur >= (int)rows.size() || rows[srcCur].kind == 0) {
+            srcCur = 0;
+            for (int i = 0; i < (int)rows.size(); i++) if (rows[i].kind != 0) { srcCur = i; break; }
+        }
         switch (in) {
         case Input::Back: screen = Screen::Home; return;
         case Input::Up: srcMove(-1); return;
         case Input::Down: srcMove(1); return;
         case Input::PageUp: for (int i = 0; i < 5; i++) srcMove(-1); return;
         case Input::PageDown: for (int i = 0; i < 5; i++) srcMove(1); return;
-        case Input::Left: case Input::Right: if (rows[srcCur].kind == 1) setSourceMode(!useAddons()); return;
+        case Input::Left: case Input::Right: return;  // sem troca de fonte (só IPTV)
         case Input::Confirm: break;
         default: return;
         }
         const SrcRow &r = rows[srcCur];
         switch (r.kind) {
-        case 1: setSourceMode(!useAddons()); break;
         case 2:
             if (r.idx >= 0 && r.idx < (int)m3uLists.size()) {
                 m3uUrl = m3uLists[r.idx]; app.pf.saveSetting("m3u", m3uUrl);
-                if (useAddons()) setSourceMode(false);                  // escolher uma lista IPTV liga o modo "Lista IPTV" (recarrega a lista)
-                else requestReload();
+                requestReload();
                 app.say("Lista escolhida - carregando...");
             }
             break;
         case 3: addingList = true; requestM3U(); break;
         case 4: requestReload(); break;
-        case 5: app.addonsEnsure(); textKind = 5; app.pf.requestText("Link do addon (manifest.json)"); break;
-        case 6: app.addonMgr.refresh((size_t)r.idx); app.say("Atualizando o addon..."); break;
-        case 7: textKind = 6; app.pf.requestText("Token do Real-Debrid"); break;
-        case 8: textKind = 7; app.pf.requestText("Servidor de torrent"); break;
         default: break;
         }
     }
-    void sourceRemove() {                                          // □ numa lista ou addon: remove
+    void sourceRemove() {                                          // □ numa lista IPTV: remove
         auto rows = srcRows();
         if (srcCur < 0 || srcCur >= (int)rows.size()) return;
         const SrcRow &r = rows[srcCur];
         if (r.kind == 2 && r.idx >= 0 && r.idx < (int)m3uLists.size()) {
             const std::string u = m3uLists[r.idx];
             if (u == m3uUrl) setM3U(""); else { dropSavedList(u); app.say("Lista removida"); }
-        } else if (r.kind == 6) {
-            app.addonMgr.remove((size_t)r.idx); app.addonResetSig(); app.say("Addon removido");
-        } else if (r.kind == 7) { app.setRdToken(""); return;
-        } else if (r.kind == 8) { app.setTorrentServer(""); return;
         } else return;
         auto n = srcRows(); if (srcCur >= (int)n.size()) srcCur = (int)n.size() - 1;
         if (srcCur < 0 || n[srcCur].kind == 0) srcMove(-1);

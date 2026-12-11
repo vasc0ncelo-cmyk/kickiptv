@@ -409,7 +409,7 @@ inline void UI::renderHome(Renderer &r) {
             uiFrame(q, lx + 26, ly - 12, 14, 24, 8, 4, TEXT, f > 0.5f ? SEL : 0xFF0D0D0D);
             q.fillRect(mx + 118, y + 22, 3, h - 44, GREEN);
         }
-        uiSansL(q, mx + 150, y + 34, "FONTES  -  LISTA IPTV / ADDONS", TEXT, 36.f, SansBold);
+        uiSansL(q, mx + 150, y + 34, "FONTES  -  LISTA IPTV / XTREAM", TEXT, 36.f, SansBold);
         uiSansL(q, mx + 150, y + 76, sansFit(listSummary(), 24.f, SansRegular, w - 520), SOFT, 24.f, SansRegular);
         const int pw = 250, ph = 56, px0 = mx + w - pw - 34, py0 = y + (h - ph) / 2;
         q.roundRect(px0, py0, pw, ph, 29, GREEN);
