@@ -1320,7 +1320,7 @@ struct UI {
         app.say(std::to_string(searchHits.size()) + " resultado(s) para \"" + searchQ + "\"");
     }
     std::string textInitial() const {
-        if (textKind == 2) return addingList ? std::string() : m3uUrl;
+        if (textKind == 2) return std::string();                           // o endereco da lista nunca volta para a tela (so "Lista IPTV N")
         if (textKind == 3) return searchQ;
         if (textKind == 6) return std::string();                           // token: nunca mostra o salvo
         if (textKind == 7) return app.torrentServer();
@@ -1583,7 +1583,7 @@ private:
         v.push_back({0, 0, "LISTAS IPTV", ""});
         if (listLocked()) v.push_back({4, 0, "Lista do app (fixa)", "Atualizar"});
         else {
-            for (size_t i = 0; i < m3uLists.size(); i++) v.push_back({2, (int)i, m3uLists[i], m3uLists[i] == m3uUrl ? "ativa" : ""});
+            for (size_t i = 0; i < m3uLists.size(); i++) v.push_back({2, (int)i, "Lista IPTV " + std::to_string(i + 1), m3uLists[i] == m3uUrl ? "ativa" : ""});   // so o numero: o endereco (usuario/senha) fica salvo mas nunca aparece
             v.push_back({3, 0, "+  Adicionar lista IPTV", ""});
             if (!m3uUrl.empty()) v.push_back({4, 0, "Atualizar a lista ativa", ""});
         }
