@@ -138,7 +138,16 @@ struct App {
 
     // ---- Addons (parte 1). Tudo roda fora da thread da tela; a lista fica em /data/kickiptv_addons.txt (configuracao "addons").
     // Chamar so da thread principal. delayMs: espera antes de consultar a rede (o app termina de abrir primeiro).
+    // Lista IPTV e addons NAO se misturam: com a fonte "Lista IPTV" os addons nem sao iniciados (nenhuma consulta de rede). Eles so ligam quando
+    // o usuario escolhe a fonte Addons ou abre as configuracoes de addons (addonsEnsure).
+    bool addonsRunning_ = false;
     void addonsStart(int delayMs = 4000) {
+        const std::string sm = pf.loadSetting("srcmode");
+        if (sm == "iptv" || (sm != "addons" && !pf.loadSetting("m3u").empty())) return;
+        addonsRunning_ = true; addonsStartReal(delayMs);
+    }
+    void addonsEnsure() { if (!addonsRunning_) { addonsRunning_ = true; addonsStartReal(0); } }
+    void addonsStartReal(int delayMs) {
         Platform *plat = &pf;
         addons::Fetch fetch = [plat](const std::string &u, std::string &b, size_t cap) { return plat->httpGetCapped(u, b, cap); };
         addonMgr.setIo([plat] { return plat->loadSetting("addons"); },
@@ -580,11 +589,41 @@ struct App {
     // ---- video: troca "stremio:filme/ID" (ou "stremio:series/ID:T:E") pelos links diretos dos addons de stream, do melhor ao pior.
     // tick (opcional): chamado enquanto espera (desenhar o "aguarde" e ler o cancelar); true = o usuario cancelou.
     std::unordered_set<std::string> addonDirectOk_, addonTorrentOnly_;   // aprendido na sessao: quem ja entregou link direto / so tinha torrent
-    bool addonResolve(const std::string &ref, std::vector<addons::StreamOpt> &out, std::string &err, const std::function<bool()> &tick = nullptr) {
+    // Catalogos como o RealCine usam ids proprios (brs_...): os addons de stream so entendem IMDb (tt...). Acha o IMDb pelo nome (Cinemeta).
+    std::map<std::string, std::string> imdbCache_;
+    bool imdbLookup(const std::string &type, std::string title, std::string &tt) {
+        std::string year;
+        { size_t a = title.rfind('('); if (a != std::string::npos && title.size() >= a + 6 && title[a + 5] == ')') { year = title.substr(a + 1, 4); title.erase(a); } }
+        while (!title.empty() && (title.back() == ' ' || title.back() == '-')) title.pop_back();
+        if (title.empty()) return false;
+        const std::string key = type + "|" + title + "|" + year;
+        auto it = imdbCache_.find(key); if (it != imdbCache_.end()) { tt = it->second; return !tt.empty(); }
+        std::string body, url = "https://v3-cinemeta.strem.io/catalog/" + addons::pctEncode(type) + "/top/search=" + addons::pctEncode(title) + ".json";
+        if (!pf.httpGet(url, body)) return false;
+        jsonp::Reader r{body.data(), body.data() + body.size()}; Json j;
+        if (!jsonp::parseValue(r, j) || !j.isObj()) return false;
+        const Json *ms = j.get("metas"); if (!ms || !ms->isArr()) return false;
+        std::string first;
+        for (const Json &e : ms->arr) {
+            const std::string id = e.str("imdb_id", e.str("id"));
+            if (id.compare(0, 2, "tt") != 0) continue;
+            if (first.empty()) first = id;
+            if (!year.empty() && e.str("releaseInfo").compare(0, 4, year) == 0) { first = id; break; }
+        }
+        imdbCache_[key] = first; tt = first;
+        return !first.empty();
+    }
+    bool addonResolve(const std::string &ref, std::vector<addons::StreamOpt> &out, std::string &err, const std::function<bool()> &tick = nullptr, const std::string &title = std::string()) {
         out.clear();
         const size_t sl = ref.find('/');
         if (!urlIsStremioRef(ref) || sl == std::string::npos || sl <= 8) { err = "endereco do titulo invalido"; return false; }
-        const std::string type = ref.substr(8, sl - 8), id = ref.substr(sl + 1);
+        const std::string type = ref.substr(8, sl - 8); std::string id = ref.substr(sl + 1);
+        if (type != "tv" && id.compare(0, 2, "tt") != 0 && !title.empty()) {
+            if (!tick) pf.busy("Procurando o titulo (IMDb)...");
+            std::string tt;
+            if (imdbLookup(type, title, tt)) { const size_t c = id.find(':'); if (addonSvc.log) addonSvc.log("addon-imdb: " + title.substr(0, 30) + " -> " + tt); id = tt + (c == std::string::npos ? std::string() : id.substr(c)); }
+            else if (addonSvc.log) addonSvc.log("addon-imdb-nao-achei: " + title.substr(0, 30));
+        }
         std::vector<std::string> keys, keyAddon;
         std::string firstErr;
         {   // Ordem: addons que ja deram link direto, depois os desconhecidos, por ultimo os que so tinham torrent. Antes eram so os 5 primeiros da

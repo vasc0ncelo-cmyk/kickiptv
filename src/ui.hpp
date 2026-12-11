@@ -773,7 +773,7 @@ struct UI {
             saveLists(); app.pf.saveSetting("m3useed", "1");
         }
         app.srcMode = app.pf.loadSetting("srcmode");
-        if (app.srcMode != "iptv" && app.srcMode != "addons") app.srcMode = "addons";       // PADRAO: por addons (a lista IPTV so quando o usuario escolhe em Fontes)
+        if (app.srcMode != "iptv" && app.srcMode != "addons") app.srcMode = m3uUrl.empty() ? "addons" : "iptv";   // sem escolha salva: lista IPTV se houver uma; senao addons
     }
     static constexpr size_t kMaxLists = 8;
     void saveLists() { std::string s; for (auto &u : m3uLists) s += u + "\n"; app.pf.saveSetting("m3ulists", s); }
@@ -1358,7 +1358,7 @@ struct UI {
             if (wasAddons) app.pf.saveSetting("srcmode", "iptv");
             resetBrowse();
         } else {
-            if (wasAddons) { app.srcMode = "addons"; app.addonResetSig(); }
+            if (wasAddons) app.pf.saveSetting("srcmode", "iptv");                    // a lista continua sendo a fonte (sem voltar para addons sozinho)
             app.say("Lista salva, mas nao carregou agora - escolha-a em Fonte para tentar de novo");
         }
     }
@@ -1576,6 +1576,7 @@ private:
     struct SrcRow { int kind; int idx; std::string a, b; };   // kind: 0 titulo | 1 fonte | 2 lista | 3 adicionar lista | 4 atualizar | 5 adicionar addon | 6 addon
     bool useAddons() const { return app.srcMode == "addons" || (app.srcMode.empty() && app.addonMode); }
     std::vector<SrcRow> srcRows() const {
+        app.addonsEnsure();                          // tela de Fontes/addons aberta: so agora os addons sao iniciados (com a fonte IPTV ficam parados)
         std::vector<SrcRow> v;
         v.push_back({0, 0, "FILMES E SÉRIES VÊM DE", ""});
         v.push_back({1, 0, "Fonte", useAddons() ? "Addons Stremio" : "Lista IPTV"});
@@ -1612,6 +1613,7 @@ private:
     void setSourceMode(bool addons) {
         const bool wasAddons = app.addonMode;
         app.srcMode = addons ? "addons" : "iptv"; app.pf.saveSetting("srcmode", app.srcMode);
+        if (addons) app.addonsEnsure();
         app.addonResetSig();
         resetBrowse();
         if (addons) {
