@@ -861,6 +861,15 @@ struct App {
         return true;
     }
 
+    // So aplica o cache (sem rede). true = categorias ja na tela.
+    bool applyXtreamCacheOnly(const std::string &url) {
+        XtreamAcct ca; Playlist cp;
+        if (!loadXtreamCatCache(url, ca, cp)) return false;
+        clearXtream();
+        useXtream(ca, std::move(cp));
+        return true;
+    }
+
     void useXtream(const XtreamAcct &a, Playlist &&p) {
         xt.active = true; xt.acct = a; metaAcct = a;
         stopPrefetch(0.5);
@@ -1310,18 +1319,11 @@ struct App {
     bool movieMeta(const Entry &e, DetailMeta &m) {
         if (addonMode && urlIsStremioRef(e.url)) return addonMovieMeta(e.url, m);
         std::string id = xtMovieIdFromUrl(e.url);
-        const XtreamAcct &a = metaAccount();
-        if (id.empty() || !a.valid()) return false;
+        if (id.empty()) return false;
         const std::string key = "m:" + id;
         auto c = metaCache.find(key);
-        if (c == metaCache.end()) {
-            pf.busy("Carregando detalhes...");
-            std::string body; Json j;
-            if (!pf.httpGet(xtreamApi(a, "get_vod_info", "vod_id=" + id), body) || !jsonParse(body, j)) return false;
-            DetailMeta d;
-            if (const Json *info = j.get("info")) xtFillMeta(*info, d);
-            c = metaCache.emplace(key, d).first;
-        }
+        // Nao chama get_vod_info aqui: isso travava a tela de detalhes / abertura do filme.
+        if (c == metaCache.end()) return false;
         applyMeta(c->second, m);
         return true;
     }

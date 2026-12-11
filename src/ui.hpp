@@ -793,23 +793,32 @@ struct UI {
     bool listLocked() const { return !defaultUrl.empty(); }
     bool hasSavedList() const { return !m3uUrl.empty(); }
     void loadSavedList() {
+        // NUNCA trava a UI na rede. Cache na hora; painel em segundo plano.
         std::vector<std::string> urls;
         if (!m3uUrl.empty()) urls.push_back(m3uUrl);
         else for (const auto &u : defaultListUrls()) urls.push_back(u);
+        if (urls.empty()) { app.say("Nenhuma lista configurada"); return; }
         for (size_t i = 0; i < urls.size(); i++) {
-            if (i > 0) app.say("Painel falhou - tentando outro (" + std::to_string(i + 1) + "/" + std::to_string(urls.size()) + ")...");
-            if (app.loadM3U(urls[i], true)) {
+            if (app.applyXtreamCacheOnly(urls[i])) {
                 m3uUrl = urls[i];
                 app.pf.saveSetting("m3u", urls[i]);
-                if (app.list.xtream || app.xt.active) {
-                    app.srcMode = "iptv";
-                    app.pf.saveSetting("srcmode", "iptv");
-                    app.addonMode = false;
-                }
+                app.srcMode = "iptv";
+                app.pf.saveSetting("srcmode", "iptv");
+                app.addonMode = false;
+                app.say("Categorias prontas (cache)");
+                if (!app.bgReloadBusy()) app.startBackgroundReload(urls[i]);
                 return;
             }
-            if (!m3uUrl.empty()) break;
+            if (!m3uUrl.empty()) break;   // so a lista escolhida
         }
+        // Sem cache: sobe a UI e busca o painel em segundo plano
+        m3uUrl = urls[0];
+        app.pf.saveSetting("m3u", m3uUrl);
+        app.srcMode = "iptv";
+        app.pf.saveSetting("srcmode", "iptv");
+        app.addonMode = false;
+        app.say("Carregando categorias...");
+        app.startBackgroundReload(m3uUrl);
     }
 
     // Itens da tela Kick TV
