@@ -793,7 +793,6 @@ struct UI {
     bool listLocked() const { return !defaultUrl.empty(); }
     bool hasSavedList() const { return !m3uUrl.empty(); }
     void loadSavedList() {
-        // Uma URL so (a escolhida). Nao percorre 3 paineis com timeout longo.
         std::vector<std::string> urls;
         if (!m3uUrl.empty()) urls.push_back(m3uUrl);
         else for (const auto &u : defaultListUrls()) urls.push_back(u);
@@ -1470,6 +1469,19 @@ struct UI {
         backgroundCovers();
         if (dbg) dbg("ui-capas-ok");
         uiHeader(r, timeText, dateText);
+        // Chip da fonte ativa (sempre visivel): IPTV ou ADDONS
+        {
+            using namespace theme;
+            const bool add = useAddons();
+            const char *lab = add ? "ADDONS" : "IPTV";
+            const int fs = 18;
+            const int tw = sansWidth(lab, fs, SansBold);
+            const int pw = tw + 28, ph = 30;
+            const int px = 73 + uiLogoWidth(69) + 28, py = 58;
+            r.roundRect(px, py, pw, ph, 14, add ? 0xFF2A1F3D : 0xFF0A2A14);
+            r.roundRect(px, py, 6, ph, 3, add ? 0xFFB06EFF : GREEN);
+            sansDraw(r, px + 16, py + 6, lab, add ? 0xFFE8D6FF : GREEN, fs, SansBold);
+        }
         drawAmbient(r);                                     // particulas e brilho dos riscos de neon (atras do conteudo)
         if (dbg) dbg("ui-header-ok");
         if (screen == Screen::Home) renderHome(r);          // o Inicio anima a propria entrada, bloco por bloco
@@ -1583,10 +1595,11 @@ private:
     // Botao ATUALIZAR: baixa a lista de novo (painel Xtream: reconecta e atualiza as categorias).
     void requestReload() {
         if (m3uUrl.empty()) { app.say("Nenhuma lista configurada neste app"); return; }
-        reloadRequested = true;
-        heroLocked_ = false; heroSig.clear();             // ATUALIZAR: sorteia o banner de novo com o catalogo novo
+        if (app.bgReloadBusy()) { app.say("Ja estou atualizando a lista..."); return; }
+        heroLocked_ = false; heroSig.clear();
         heroPool_.clear(); heroPend_.clear(); heroShown_.clear(); heroIdxN_ = 0; heroMatchT_ = -10;
-        app.say("Atualizando a lista...");
+        // segundo plano: mantem a lista atual na tela ate a nova ficar pronta
+        app.startBackgroundReload(m3uUrl);
     }
 
     void handleHome(Input in) {
@@ -1624,7 +1637,7 @@ private:
         if (useAddons()) app.addonsEnsure();        // so com a fonte Addons os addons sao iniciados (com a lista IPTV ficam parados, mesmo na tela de Fontes)
         std::vector<SrcRow> v;
         v.push_back({0, 0, "FILMES E SÉRIES VÊM DE", ""});
-        v.push_back({1, 0, "Fonte", useAddons() ? "Addons Stremio" : "Lista IPTV"});
+        v.push_back({1, 0, "Fonte", useAddons() ? "Addons Stremio (filmes/series)" : "Lista IPTV (canais+filmes+series)"});
         v.push_back({0, 0, "LISTAS IPTV", ""});
         if (listLocked()) v.push_back({4, 0, "Lista do app (fixa)", "Atualizar"});
         else {

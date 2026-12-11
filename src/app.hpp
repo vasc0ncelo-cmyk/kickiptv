@@ -213,7 +213,7 @@ struct App {
             if (a.state != addons::Ready || !a.hasCatalog) continue;
             const addons::Catalog *genreCat[2] = {nullptr, nullptr};          // por tipo: o 1o catalogo que lista generos vira uma categoria por genero
             for (auto &c : a.catalogs) {
-                if (c.type == "tv") { if (addonCatalogUsable(c)) push(a, c, "", c.name); continue; }      // canais ao vivo do addon: viram categorias da aba Canais
+                if (c.type == "tv") continue;   // canais so pela lista IPTV (addons de TV quase nunca tem HTTP tocavel no PS4)
                 if (c.type != "movie" && c.type != "series") continue;
                 const addons::Extra *g = c.extra("genre");
                 const int ti = c.type == "movie" ? 0 : 1;
@@ -813,14 +813,61 @@ struct App {
     // useCache=true (abrir o app): usa a copia salva no console, se houver (sem baixar nada).
     // useCache=false (usuario confirmou o link): baixa de novo e atualiza a copia salva.
     // Conexao com painel Xtream: guarda so as categorias (ver xtload.hpp).
+    // ---- Cache local so das CATEGORIAS Xtream (nomes+ids). Abre na hora; a rede so atualiza. ----
+    static std::string xtCatCacheKey(const XtreamAcct &a) { return a.base + "\t" + a.user + "\t" + a.pass; }
+    void saveXtreamCatCache(const XtreamAcct &a, const Playlist &p) {
+        if (!p.xtream || !a.valid()) return;
+        std::string o = "XT1\n" + xtCatCacheKey(a) + "\n";
+        auto dump = [&](char tag, const std::vector<Category> &cv) {
+            for (const auto &c : cv) {
+                if (c.id.empty() || c.name.empty()) continue;
+                o.push_back(tag); o.push_back('\t'); o += c.id; o.push_back('\t'); o += c.name; o.push_back('\n');
+            }
+        };
+        dump('C', p.channelCats); dump('M', p.movieCats); dump('S', p.seriesCats);
+        if (o.size() > 400 * 1024) return;
+        try { pf.saveBlob("xtcats", o); } catch (...) {}
+    }
+    bool loadXtreamCatCache(const std::string &url, XtreamAcct &acct, Playlist &out) {
+        out = Playlist();
+        if (!xtreamParse(url, acct)) return false;
+        std::string blob;
+        try { blob = pf.loadBlob("xtcats", 400 * 1024 + 64); } catch (...) { return false; }
+        if (blob.size() < 8 || blob.compare(0, 4, "XT1\n") != 0) return false;
+        size_t p = 4, nl = blob.find('\n', p);
+        if (nl == std::string::npos) return false;
+        if (blob.substr(p, nl - p) != xtCatCacheKey(acct)) return false;
+        p = nl + 1;
+        Playlist pl; pl.xtream = true;
+        while (p < blob.size()) {
+            nl = blob.find('\n', p);
+            std::string line = blob.substr(p, (nl == std::string::npos ? blob.size() : nl) - p);
+            p = (nl == std::string::npos) ? blob.size() : nl + 1;
+            if (line.size() < 5) continue;
+            char tag = line[0];
+            if ((tag != 'C' && tag != 'M' && tag != 'S') || line[1] != '\t') continue;
+            size_t t2 = line.find('\t', 2);
+            if (t2 == std::string::npos) continue;
+            Category c; c.id = line.substr(2, t2 - 2); c.name = line.substr(t2 + 1);
+            c.lazy = true; c.loaded = false;
+            if (c.id.empty() || c.name.empty()) continue;
+            if (tag == 'C') pl.channelCats.push_back(std::move(c));
+            else if (tag == 'M') pl.movieCats.push_back(std::move(c));
+            else pl.seriesCats.push_back(std::move(c));
+        }
+        if (pl.channelCats.empty() && pl.movieCats.empty() && pl.seriesCats.empty()) return false;
+        out = std::move(pl);
+        return true;
+    }
+
     void useXtream(const XtreamAcct &a, Playlist &&p) {
         xt.active = true; xt.acct = a; metaAcct = a;
         stopPrefetch(0.5);
         list = std::move(p);
-        // Fonte IPTV: play direto do painel (rapido). Addons nao roubam Filmes/Series/Canais.
         srcMode = "iptv";
-        pf.saveSetting("srcmode", "iptv");
+        try { pf.saveSetting("srcmode", "iptv"); } catch (...) {}
         if (addonMode) { addonMode = false; addonSig_.clear(); }
+        saveXtreamCatCache(a, list);
         startPrefetch();
         say("Painel IPTV: " + std::to_string(list.channelCats.size()) + " categorias de canais | " +
             std::to_string(list.movieCats.size()) + " de filmes | " + std::to_string(list.seriesCats.size()) + " de series");
@@ -828,19 +875,93 @@ struct App {
     void noteAccount(const std::string &url) { XtreamAcct a; if (xtreamParse(url, a)) metaAcct = a; else metaAcct = XtreamAcct(); }
     void clearXtream() { stopPrefetch(0.5); xt = XtState(); metaCache.clear(); }
 
+    // ---- Atualizar lista em segundo plano (nao trava a UI; mantem a lista atual ate terminar) ----
+    struct BgReload {
+        std::atomic<bool> busy{false}, done{false};
+        std::mutex mu;
+        int code = 0;
+        std::string msg, url;
+        bool isXtream = false;
+        XtreamAcct acct;
+        Playlist list;
+    } bgReload_;
+    bool bgReloadBusy() const { return bgReload_.busy.load(); }
+    void startBackgroundReload(const std::string &url) {
+        if (url.empty()) { say("Nenhuma lista configurada neste app"); return; }
+        if (bgReload_.busy.exchange(true)) { say("Ja estou atualizando a lista..."); return; }
+        bgReload_.done = false;
+        {
+            std::lock_guard<std::mutex> lk(bgReload_.mu);
+            bgReload_.code = 0; bgReload_.msg.clear(); bgReload_.url = url;
+            bgReload_.isXtream = false; bgReload_.list = Playlist(); bgReload_.acct = XtreamAcct();
+        }
+        say("Atualizando lista em segundo plano...");
+        Platform *plat = &pf;
+        std::string u = url;
+        std::thread([this, plat, u]() {
+            try {
+                bgPrio();
+                XtreamAcct acct; Playlist xp; std::string msg;
+                int r = xtreamConnect([&](const std::string &req, std::string &b) {
+                    return plat->httpGet(req, b);
+                }, u, acct, xp, msg, [&]() { return plat->lastHttpStatus(); }, 3, 200);
+                std::lock_guard<std::mutex> lk(bgReload_.mu);
+                bgReload_.code = r; bgReload_.msg = msg; bgReload_.url = u;
+                if (r == 1) { bgReload_.isXtream = true; bgReload_.acct = acct; bgReload_.list = std::move(xp); }
+            } catch (...) {
+                std::lock_guard<std::mutex> lk(bgReload_.mu);
+                bgReload_.code = 3; bgReload_.msg = "Falha ao atualizar a lista";
+            }
+            bgReload_.done = true;
+            bgReload_.busy = false;
+        }).detach();
+    }
+    // Thread principal: se terminou, aplica. true = UI deve redesenhar.
+    bool pollBackgroundReload() {
+        if (!bgReload_.done.exchange(false)) return false;
+        int code; std::string msg, url; bool isXt; XtreamAcct acct; Playlist pl;
+        {
+            std::lock_guard<std::mutex> lk(bgReload_.mu);
+            code = bgReload_.code; msg = bgReload_.msg; url = bgReload_.url;
+            isXt = bgReload_.isXtream; acct = bgReload_.acct; pl = std::move(bgReload_.list);
+        }
+        if (code == 1 && isXt) {
+            clearXtream();
+            useXtream(acct, std::move(pl));
+            say("Lista atualizada: " + std::to_string(list.channelCats.size()) + " cat. canais | " +
+                std::to_string(list.movieCats.size()) + " filmes | " + std::to_string(list.seriesCats.size()) + " series");
+            return true;
+        }
+        say(msg.empty() ? "Falha ao atualizar a lista (mantida a atual)" : msg + " (mantida a atual)");
+        return true;
+    }
+
     // Painel Xtream (user+pass): so categorias. Link comum: M3U (testes).
-    // Rapido: 3 tentativas (teste exige >=3) e backoff curto; timeout HTTP 12s.
+    // Cache local das categorias + 3 tentativas rapidas (timeout HTTP 12s).
     bool loadM3U(const std::string &url, bool useCache = false) {
         noteAccount(url);
+        bool hadCatCache = false;
+        if (useCache) {
+            XtreamAcct ca; Playlist cp;
+            if (loadXtreamCatCache(url, ca, cp)) {
+                clearXtream();
+                useXtream(ca, std::move(cp));
+                hadCatCache = true;
+                say("Categorias do cache - atualizando painel...");
+            }
+        }
         {
             XtreamAcct acct; Playlist xp; std::string msg;
-            say("Carregando categorias...");
-            pf.busy("Carregando categorias...");
+            if (!hadCatCache) {
+                say("Carregando categorias...");
+                pf.busy("Carregando categorias...");
+            }
             int r = xtreamConnect([&](const std::string &u, std::string &b) { return pf.httpGet(u, b); }, url, acct, xp, msg,
                                   [&]() { return pf.lastHttpStatus(); }, 3, 200);
             if (xtLog) xtLog("xtream-conectar resultado=" + std::to_string(r) + " http=" + std::to_string(pf.lastHttpStatus()) + (r >= 2 ? " | " + msg : std::string()));
             if (r == 1) { clearXtream(); useXtream(acct, std::move(xp)); return true; }
-            if (r == 3 && useCache) {                                  // painel nao respondeu agora: abre com a copia salva da lista (se houver) em vez de ficar sem nada
+            if (hadCatCache) return true;   // rede falhou: fica com o cache
+            if (r == 3 && useCache) {
                 clearXtream();
                 if (loadCached(url) == 1) { say("Painel sem resposta - usando a copia salva da lista"); return true; }
             }

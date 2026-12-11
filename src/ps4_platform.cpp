@@ -5592,13 +5592,19 @@ int main() {
             static bool kickPre = false; static int kickPreFrames = 0;
             if (!kickPre && mode == Mode::Menu && !autoLoadList && ++kickPreFrames >= 250 && ui.screen == Screen::Home) { kickPre = true; try { ui.kickPrefetch(); } catch (...) {} dirty = true; trace("kick-prefetch"); }
         }
-        if (ui.reloadRequested) {                 // botao ATUALIZAR (menu): baixa a lista de novo, pelo mesmo caminho do download manual
+        if (ui.reloadRequested) {                 // legado: requestReload agora chama startBackgroundReload direto
             ui.reloadRequested = false;
             if (mode == Mode::Menu && !ui.m3uUrl.empty()) {
-                autoLoadList = false;             // se o carregamento automatico do inicio ainda nao rodou, este o substitui
-                pf.pendingText = ui.m3uUrl; pf.hasPendingText = true; ui.textKind = 2;
-                trace("lista-atualizar");
+                autoLoadList = false;
+                app.startBackgroundReload(ui.m3uUrl);
+                trace("lista-atualizar-bg");
+                dirty = true;
             }
+        }
+        if (mode == Mode::Menu && app.pollBackgroundReload()) {
+            dirty = true;
+            try { ui.resetBrowse(); } catch (...) {}
+            trace("lista-bg-ok");
         }
         if (pf.kbdRequested) {                    // X em "Digitar @streamer": abre o teclado na tela
             pf.kbdRequested = false;
