@@ -834,7 +834,12 @@ struct App {
             // 5 tentativas, backoff maior: painel lento/limite de conexao
             int r = xtreamConnect([&](const std::string &u, std::string &b) { return pf.httpGet(u, b); }, url, acct, xp, msg,
                                   [&]() { return pf.lastHttpStatus(); }, 5, 800);
+            if (xtLog) xtLog("xtream-conectar resultado=" + std::to_string(r) + " http=" + std::to_string(pf.lastHttpStatus()) + (r >= 2 ? " | " + msg : std::string()));
             if (r == 1) { clearXtream(); useXtream(acct, std::move(xp)); return true; }
+            if (r == 3 && useCache) {                                  // painel nao respondeu agora: abre com a copia salva da lista (se houver) em vez de ficar sem nada
+                clearXtream();
+                if (loadCached(url) == 1) { say("Painel sem resposta - usando a copia salva da lista"); return true; }
+            }
             if (r == 2 || r == 3) { say(msg); return false; }
         }
         clearXtream();
