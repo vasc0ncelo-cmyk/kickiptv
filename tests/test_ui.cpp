@@ -384,6 +384,8 @@ int main() {
         // (os rotulos "Lista IPTV N" sao montados em srcRows, privado: aqui basta conferir que as URLs ficaram guardadas)
         f2.files["/data/lista3.txt"] = "http://outro.com/x.m3u";                 // aparece sem reabrir o app
         assert(u2.scanFtpLists(false) && u2.m3uLists.size() == 3 && !u2.scanFtpLists(false));
+        f2.files["/data/kickiptv_listas"] = "http://arquivo.com/get.php?username=a&password=b&type=m3u_plus";   // arquivo (nao pasta) com o link
+        assert(u2.scanFtpLists(false) && u2.m3uLists.size() == 4);
     }
     std::cout << "OK\n";
 }
