@@ -107,7 +107,8 @@ jobs:
           # O app abre com TODAS as categorias prontas ja na 1a vez (sem esperar rede). Se o painel nao responder aqui, o PKG sai
           # sem catalogo embutido e o app baixa normalmente (e grava a copia local).
           rm -rf assets
-          g++ -std=c++17 -O2 -pthread -o mkcat tools/mkcatalog.cpp src/m3u.cpp
+          MK=tools/mkcatalog.cpp; [ -f "$MK" ] || MK=src/mkcatalog.cpp
+          g++ -std=c++17 -O2 -pthread -o mkcat "$MK" src/m3u.cpp
           if ./mkcat assets; then ls -l assets; else echo "AVISO: catalogo nao gerado (o PKG sai sem catalogo embutido)"; rm -rf assets; fi
       - name: Chave do TMDB para as logos (segredo TMDB_KEY, opcional)
         env:
