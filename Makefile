@@ -82,7 +82,7 @@ sfo:
 
 pkg.gp4: build/eboot.bin sfo
 > cp build/eboot.bin eboot.bin
-> $(BIN)/create-gp4 -out pkg.gp4 --content-id=$(CONTENT_ID) --files "eboot.bin $$(find sce_sys sce_module -type f ! -name .gitkeep | tr '\n' ' ')"
+> $(BIN)/create-gp4 -out pkg.gp4 --content-id=$(CONTENT_ID) --files "eboot.bin $$(find sce_sys sce_module $(wildcard assets) -type f ! -name .gitkeep | tr '\n' ' ')"
 
 build/$(CONTENT_ID).pkg: pkg.gp4
 > $(PKGTOOL) pkg_build pkg.gp4 .
