@@ -741,7 +741,7 @@ bool boot() {
         tr(sdlOk ? "mpv-ao=sdl" : "mpv-ao=null (SDL ainda nao pronto: o som liga sozinho quando ficar)");
     }
     mpv_set_option_string(g_mpv, "demuxer-lavf-analyzeduration", "2");
-    mpv_set_option_string(g_mpv, "demuxer-lavf-probesize", "3145728");
+    mpv_set_option_string(g_mpv, "demuxer-lavf-probesize", "1835008");
     mpv_set_option_string(g_mpv, "demuxer-lavf-probescore", "1");
     // stream_cb e tratado como arquivo: evita lavf tentar reabrir como http
     mpv_set_option_string(g_mpv, "demuxer", "lavf");
