@@ -30,5 +30,10 @@ int main() {
     // copia de outra conta / velha / lixo e ignorada
     { y.blobs["xtitems"] = "XI1\noutra\n1\n#\tM\t10\nx\t\tu\t0\t0\n"; y.calls.clear(); App e(y); e.prefetch = true; assert(e.loadM3U(url)); drain(e); assert(y.count("_streams") > 0); }
     { y.blobs["xtitems"] = "lixo"; y.calls.clear(); App e(y); e.prefetch = true; assert(e.loadM3U(url)); drain(e); assert(y.count("_streams") > 0); }
+    // catalogo EMBUTIDO (hora = 1): vale mesmo "velho"; sem rede para categorias
+    { std::string bundled = y.blobs.count("xtitems") ? std::string() : std::string(); BlobFake z; { App a(z); a.prefetch = true; assert(a.loadM3U(url)); drain(a); }
+      std::string &b = z.blobs["xtitems"]; size_t p1 = b.find('\n', 4), p2 = b.find('\n', p1 + 1); b = b.substr(0, p1 + 1) + "1" + b.substr(p2);
+      z.calls.clear(); App c(z); c.prefetch = true; assert(c.loadM3U(url)); const int before = z.count("_streams"); drain(c);
+      assert(z.count("_streams") == before && c.list.movies.size() == 3); (void)bundled; }
     std::cout << "OK\n"; return 0;
 }
