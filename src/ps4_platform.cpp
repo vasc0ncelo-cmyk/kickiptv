@@ -182,11 +182,27 @@ struct NetClient {
     bool get(const std::string &url, std::string &body, int &status, size_t maxBytes = 1536 * 1024,
              const char *userAgent = nullptr, const char *referer = nullptr, unsigned timeoutSec = 15) {
         bgYield(); FgScope fgs_;                  // o que o usuario pede passa na frente do segundo plano
+        // Servidor que nao responde (ex.: TMDB fora do ar): uma consulta de fundo trava a fila de rede ate o timeout (12 s) e o que o usuario
+        // pediu (categoria, video) esperava junto. Segundo plano: timeout curto e, apos uma falha lenta, pula esse servidor por 2 min.
+        std::string deadKey;
+        if (isBgThread()) {
+            size_t ha = url.find("://"); ha = ha == std::string::npos ? 0 : ha + 3; size_t he = url.find_first_of("/?:", ha);
+            deadKey = url.substr(ha, he == std::string::npos ? std::string::npos : he - ha);
+            {
+                std::lock_guard<std::mutex> dl(deadMx_);
+                auto it = deadHost_.find(deadKey);
+                if (it != deadHost_.end()) { if (fgNowMs() < it->second) { status = 0; body.clear(); return false; } deadHost_.erase(it); }
+            }
+            if (timeoutSec > 4) timeoutSec = 4;
+        }
         const auto t0 = std::chrono::steady_clock::now();
         std::lock_guard<std::recursive_mutex> httpLk(httpMx);
         const auto t1 = std::chrono::steady_clock::now();
         const bool ok = getImpl(url, body, status, maxBytes, userAgent, referer, timeoutSec);
         const auto t2 = std::chrono::steady_clock::now();
+        if (!deadKey.empty() && !ok && std::chrono::duration_cast<std::chrono::milliseconds>(t2 - t1).count() > 3000) {
+            std::lock_guard<std::mutex> dl(deadMx_); deadHost_[deadKey] = fgNowMs() + 120000;
+        }
         const long long wq = std::chrono::duration_cast<std::chrono::milliseconds>(t1 - t0).count(), wn = std::chrono::duration_cast<std::chrono::milliseconds>(t2 - t1).count();
         if (wq + wn > 700) {                                      // diagnostico: fila atras de outro download x tempo do proprio servidor
             size_t a = url.find("://"); a = a == std::string::npos ? 0 : a + 3; size_t e = url.find_first_of("/?", a);
@@ -364,6 +380,7 @@ struct NetClient {
         return he == std::string::npos ? url : url.substr(0, he);
     }
     std::recursive_mutex sessMx;              // abrir/fechar conexoes uma de cada vez
+    std::mutex deadMx_; std::map<std::string, long long> deadHost_;   // servidor -> ate quando o segundo plano o ignora
     std::recursive_mutex httpMx;              // TODA operacao sceHttp serializada (evita CE ao misturar capas/M3U/nativo)
     void closeSession(Session &s) {
         std::lock_guard<std::recursive_mutex> lk(sessMx);
@@ -1005,9 +1022,9 @@ struct Ps4Platform : Platform {
         const std::string p = "/data/kickiptv_" + name + ".dat";
         int fd = sceKernelOpen(p.c_str(), 0, 0);
         if (fd < 0) return "";
-        std::string out; char buf[4096];
+        std::string out; std::vector<char> bufv(256 * 1024); char *buf = bufv.data();
         for (;;) {
-            long n = (long)sceKernelRead(fd, buf, sizeof buf);
+            long n = (long)sceKernelRead(fd, buf, bufv.size());
             if (n <= 0) break;
             out.append(buf, (size_t)n);
             if (out.size() > maxBytes) { out.clear(); break; }
@@ -5520,7 +5537,7 @@ int main() {
                 return false;
             };
             trace("player-start");
-            player.start(url, title);
+            { FgHold holdNet; player.start(url, title); }     // o segundo plano nao inicia downloads enquanto o video abre
             player.quietWait = false; player.waitLabel.clear();   // so vale para esta abertura
             g_reconnectBg.clear(); g_reconnectBg.shrink_to_fit();
             if (player.cancelled) { player.cancelled = false; mode = Mode::Menu; dirty = true; trace("player-cancelado"); continue; }

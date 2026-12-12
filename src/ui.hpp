@@ -1623,6 +1623,7 @@ private:
         if (isFileList(m3uUrl)) { loadFileList(m3uUrl); return; }
         // Flag obrigatorio (test_ui): a plataforma ve reloadRequested e chama startBackgroundReload.
         reloadRequested = true;
+        app.invalidateItemsCache();             // ATUALIZAR: a copia local do catalogo vale so ate aqui (baixa tudo de novo e grava outra)
         heroLocked_ = false; heroSig.clear();
         heroPool_.clear(); heroPend_.clear(); heroShown_.clear(); heroIdxN_ = 0; heroMatchT_ = -10;
         app.say("Atualizando lista em segundo plano...");

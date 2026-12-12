@@ -195,7 +195,11 @@ struct App {
         stopPrefetch(0.5);
         list = std::move(p);
         saveXtreamCatCache(a, list);
-        prefetchDeferFrames = prefetch ? 90 : 0;   // prefetch so se pedido (padrao OFF = categorias sob demanda, rapido)
+        // Copia local do catalogo (itens de todas as categorias): abre o app com TUDO pronto em poucos segundos, sem rede.
+        // Sem copia valida: baixa em segundo plano como antes (e grava a copia quando terminar).
+        itemsFromCache_ = false;
+        if (prefetch && startItemsCache()) prefetchDeferFrames = 0;
+        else prefetchDeferFrames = prefetch ? 90 : 0;   // prefetch so se pedido (padrao OFF = categorias sob demanda, rapido)
         say("Painel IPTV: " + std::to_string(list.channelCats.size()) + " categorias de canais | " +
             std::to_string(list.movieCats.size()) + " de filmes | " + std::to_string(list.seriesCats.size()) + " de series");
     }
@@ -435,7 +439,7 @@ struct App {
     // so no menu (nunca durante o video). Passou do limite de memoria: para e o resto abre por categoria, como antes.
     static constexpr size_t kXtPrefetchCap = 80000;
     // Registro ja lido do JSON (a leitura pesada acontece na THREAD DE REDE; a principal so monta a lista, em fatias pequenas)
-    struct PfRec { std::string name, id, logo, ext, cover, backdrop, plot; int added = 0, rate10 = 0; };
+    struct PfRec { std::string name, id, logo, ext, cover, backdrop, plot, url; int added = 0, rate10 = 0; };   // url: so vindo da copia local
     struct PfItem { Tab t; int idx; std::string body; bool ok; std::vector<PfRec> recs; };
     // le o corpo JSON de uma categoria em registros (funcao pura: roda em qualquer thread). false = nao e uma lista
     static bool parseCategoryRecs(Tab t, const std::string &body, std::vector<PfRec> &out) {
@@ -471,8 +475,8 @@ struct App {
                 curNames_.push_back(std::move(r.name));
             } else {
                 Entry e; e.name = std::move(r.name); e.logo = std::move(r.logo);
-                if (cur_.t == Tab::Channels) { e.kind = Kind::Channel; e.url = xtreamLiveUrl(xt.acct, r.id); list.channels.push_back(std::move(e)); curItems_.push_back((uint32_t)list.channels.size() - 1); }
-                else { e.kind = Kind::Movie; e.url = xtreamMovieUrl(xt.acct, r.id, r.ext); e.added = r.added; e.rate10 = r.rate10; list.movies.push_back(std::move(e)); curItems_.push_back((uint32_t)list.movies.size() - 1); }
+                if (cur_.t == Tab::Channels) { e.kind = Kind::Channel; e.url = !r.url.empty() ? std::move(r.url) : xtreamLiveUrl(xt.acct, r.id); list.channels.push_back(std::move(e)); curItems_.push_back((uint32_t)list.channels.size() - 1); }
+                else { e.kind = Kind::Movie; e.url = !r.url.empty() ? std::move(r.url) : xtreamMovieUrl(xt.acct, r.id, r.ext); e.added = r.added; e.rate10 = r.rate10; list.movies.push_back(std::move(e)); curItems_.push_back((uint32_t)list.movies.size() - 1); }
             }
             if ((curPos_ & 63) == 0 && std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() > budgetSec) return false;
         }
@@ -492,6 +496,7 @@ struct App {
     }
     void startPrefetch() {
         if (!prefetch || !xt.active) return;
+        itemsFromCache_ = false;
         struct Job { Tab t; int idx; std::string id; };
         std::vector<Job> jobs;
         size_t n[3] = {list.channelCats.size(), list.movieCats.size(), list.seriesCats.size()};
@@ -537,6 +542,18 @@ struct App {
     // Thread principal, uma vez por quadro no menu. true = algo novo na lista (redesenhar).
     bool prefetchTick() {
         prefetchMaybeStart();  // testes e loop: avanca o atraso e inicia o prefetch
+        // Varias categorias por quadro (ate ~12 ms): com a copia local sao centenas de categorias prontas e uma por quadro levaria segundos.
+        const auto tb = std::chrono::steady_clock::now();
+        bool any = false;
+        for (int i = 0; i < 512; i++) {
+            any |= prefetchTickOne();
+            if (!pfs_ || !xt.active) break;
+            if (std::chrono::duration<double>(std::chrono::steady_clock::now() - tb).count() > 0.012) break;
+            if (!curActive_) { std::lock_guard<std::mutex> l(pfs_->m); if (pfs_->q.empty()) break; }
+        }
+        return any;
+    }
+    bool prefetchTickOne() {
         if (!pfs_ || !xt.active) return false;
         if (curActive_) {                                       // continua a categoria em andamento (fatia de ~10 ms)
             bool fin = applySlice(0.010);
@@ -548,7 +565,7 @@ struct App {
         if (!got) {
             if (pfs_->finished) {
                 bool empty; { std::lock_guard<std::mutex> l(pfs_->m); empty = pfs_->q.empty(); }      // (o lock tem que soltar ANTES do reset abaixo)
-                if (empty) { if (pfTh_.joinable()) pfTh_.join(); if (loadedCount() > 0) say("Catalogo carregado: " + summaryXt()); pfs_.reset(); return true; }
+                if (empty) { if (pfTh_.joinable()) pfTh_.join(); if (loadedCount() > 0) say("Catalogo carregado: " + summaryXt()); pfs_.reset(); if (!itemsFromCache_ && loadedCount() > 0) saveItemsCache(); return true; }
             }
             return false;
         }
@@ -568,6 +585,103 @@ struct App {
         say("Carregando catalogo... " + std::to_string(pfs_->done) + "/" + std::to_string(pfs_->total) + " categorias");
         cur_ = std::move(it); curPos_ = 0; curActive_ = true; curItems_.clear(); curNames_.clear();
         applySlice(0.010);
+        return true;
+    }
+    // ---- Copia local do catalogo (/data/kickiptv_xtitems.dat) ----
+    // Formato: "XI1\n<conta>\n<hora>\n" e depois, por categoria carregada, "#\t<C|M|S>\t<id da categoria>\n" seguido de um registro por linha
+    // (campos separados por TAB): canais/filmes = nome, logo, url, added, nota | series = nome, id, capa, backdrop, sinopse (cortada).
+    bool itemsFromCache_ = false;
+    static constexpr size_t kItemsCacheMax = 40u << 20;      // maior que isso: nao grava (memoria do PS4)
+    static constexpr long kItemsCacheAgeSec = 24 * 3600;     // copia mais velha que 1 dia e ignorada (baixa de novo)
+    static void icField(std::string &o, const std::string &v, size_t cap = 0) {
+        size_t n = cap && v.size() > cap ? cap : v.size();
+        if (n < v.size()) while (n > 0 && ((unsigned char)v[n] & 0xC0) == 0x80) n--;      // nao corta no meio de um caractere UTF-8
+        for (size_t i = 0; i < n; i++) { char c = v[i]; o.push_back(c == '\t' || c == '\n' || c == '\r' ? ' ' : c); }
+    }
+    void invalidateItemsCache() { try { pf.saveBlob("xtitems", ""); } catch (...) {} }
+    void saveItemsCache() {
+        if (!xt.active || !xt.acct.valid()) return;
+        try {
+            std::string o = "XI1\n" + xtCatCacheKey(xt.acct) + "\n" + std::to_string((long long)time(nullptr)) + "\n";
+            size_t groups = 0;
+            auto dump = [&](char tag, const std::vector<Category> &cv) {
+                for (const auto &c : cv) {
+                    if (!c.loaded || c.id.empty() || c.recent) continue;
+                    o += "#\t"; o.push_back(tag); o.push_back('\t'); icField(o, c.id); o.push_back('\n'); groups++;
+                    if (tag == 'S') {
+                        for (const auto &n : c.series) {
+                            auto it = list.seriesInfo.find(n); if (it == list.seriesInfo.end()) continue;
+                            icField(o, n); o.push_back('\t'); icField(o, it->second.id); o.push_back('\t'); icField(o, it->second.cover); o.push_back('\t');
+                            icField(o, it->second.backdrop); o.push_back('\t'); icField(o, it->second.plot, 240); o.push_back('\n');
+                        }
+                    } else {
+                        const std::vector<Entry> &ev = tag == 'C' ? list.channels : list.movies;
+                        for (uint32_t i : c.items) {
+                            if (i >= ev.size()) continue;
+                            const Entry &e = ev[i];
+                            icField(o, e.name); o.push_back('\t'); icField(o, e.logo); o.push_back('\t'); icField(o, e.url); o.push_back('\t');
+                            o += std::to_string(e.added); o.push_back('\t'); o += std::to_string(e.rate10); o.push_back('\n');
+                        }
+                    }
+                    if (o.size() > kItemsCacheMax) return;
+                }
+            };
+            dump('C', list.channelCats); if (o.size() <= kItemsCacheMax) dump('M', list.movieCats); if (o.size() <= kItemsCacheMax) dump('S', list.seriesCats);
+            if (groups == 0 || o.size() > kItemsCacheMax) return;
+            pf.saveBlob("xtitems", o);
+            if (xtLog) xtLog("catalogo-copia-gravada bytes=" + std::to_string(o.size()) + " categorias=" + std::to_string(groups));
+        } catch (...) {}
+    }
+    // Poe o catalogo da copia local na fila do prefetch (uma thread le o arquivo; a principal monta a lista em fatias). true = iniciou.
+    bool startItemsCache() {
+        if (!xt.active || list.channelCats.size() + list.movieCats.size() + list.seriesCats.size() == 0) return false;
+        std::string blob;
+        try { blob = pf.loadBlob("xtitems", kItemsCacheMax + 1024); } catch (...) { return false; }
+        if (blob.size() < 16 || blob.compare(0, 4, "XI1\n") != 0) return false;
+        size_t p1 = blob.find('\n', 4), p2 = p1 == std::string::npos ? p1 : blob.find('\n', p1 + 1);
+        if (p2 == std::string::npos) return false;
+        if (blob.compare(4, p1 - 4, xtCatCacheKey(xt.acct)) != 0) return false;
+        const long long when = atoll(blob.c_str() + p1 + 1), now = (long long)time(nullptr);
+        if (when <= 0 || now - when > kItemsCacheAgeSec || when - now > 86400) return false;
+        std::map<std::string, int> idx[3];                     // id da categoria -> posicao (0 canais, 1 filmes, 2 series)
+        for (size_t i = 0; i < list.channelCats.size(); i++) idx[0][list.channelCats[i].id] = (int)i;
+        for (size_t i = 0; i < list.movieCats.size(); i++) idx[1][list.movieCats[i].id] = (int)i;
+        for (size_t i = 0; i < list.seriesCats.size(); i++) idx[2][list.seriesCats[i].id] = (int)i;
+        size_t groups = 0; for (size_t q = p2; (q = blob.find("\n#\t", q)) != std::string::npos; q += 3) groups++;
+        if (groups == 0) return false;
+        stopPrefetch(0.3);
+        auto sh = std::make_shared<PfShared>(); sh->total = groups;
+        pfs_ = sh; itemsFromCache_ = true;
+        pfTh_ = std::thread([sh, blob = std::move(blob), p2, idx] {
+            try {
+                const char *b = blob.data(), *end = b + blob.size(), *p = b + p2 + 1;
+                Tab curT = Tab::Channels; int curI = -1; bool curOk = false; PfItem it{Tab::Channels, -1, std::string(), true, {}};
+                auto flush = [&] {
+                    if (!curOk) return;
+                    while (!sh->stop) { std::lock_guard<std::mutex> l(sh->m); if (sh->q.size() < 24) { sh->q.push_back(std::move(it)); break; } std::this_thread::sleep_for(std::chrono::milliseconds(5)); }
+                    curOk = false; it = PfItem{curT, -1, std::string(), true, {}};
+                };
+                while (p < end && !sh->stop) {
+                    const char *nl = (const char *)memchr(p, '\n', (size_t)(end - p)); if (!nl) nl = end;
+                    std::vector<std::string> f; { const char *a = p; for (const char *q = p; q <= nl; q++) if (q == nl || *q == '\t') { f.emplace_back(a, (size_t)(q - a)); a = q + 1; } }
+                    if (f.size() >= 3 && f[0] == "#") {
+                        flush();
+                        const char tg = f[1].empty() ? 0 : f[1][0];
+                        const int ti = tg == 'C' ? 0 : tg == 'M' ? 1 : tg == 'S' ? 2 : -1;
+                        if (ti >= 0) { auto k = idx[ti].find(f[2]); if (k != idx[ti].end()) { curT = ti == 0 ? Tab::Channels : ti == 1 ? Tab::Movies : Tab::Series; curI = k->second; curOk = true; it = PfItem{curT, curI, std::string(), true, {}}; } }
+                    } else if (curOk && f.size() >= 5) {
+                        PfRec r; r.name = std::move(f[0]);
+                        if (curT == Tab::Series) { r.id = std::move(f[1]); r.cover = std::move(f[2]); r.backdrop = std::move(f[3]); r.plot = std::move(f[4]); }
+                        else { r.logo = std::move(f[1]); r.url = std::move(f[2]); r.added = atoi(f[3].c_str()); r.rate10 = atoi(f[4].c_str()); r.id = "-"; }
+                        if (!r.name.empty() && !r.id.empty()) it.recs.push_back(std::move(r));
+                    }
+                    p = nl + 1;
+                }
+                flush();
+            } catch (...) {}
+            sh->finished = true;
+        });
+        if (xtLog) xtLog("catalogo-copia-lendo categorias=" + std::to_string(groups));
         return true;
     }
     std::string summaryXt() const {

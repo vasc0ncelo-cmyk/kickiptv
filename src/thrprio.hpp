@@ -34,7 +34,7 @@ struct FgHold {                       // enquanto existir, o segundo plano nao i
 inline void bgYield() {
     if (!isBgThread()) return;
     for (int i = 0; i < 1000; i++) {
-        if (fgBusy().load() == 0 && fgHold().load() == 0 && fgNowMs() - fgLastMs().load() > 300) return;
+        if (fgBusy().load() == 0 && fgHold().load() == 0 && fgNowMs() - fgLastMs().load() > 1200) return;
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
     }
 }
