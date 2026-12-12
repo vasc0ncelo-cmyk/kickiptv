@@ -28,6 +28,7 @@ if (KICK_MPV)
 endif ()
 
 file(GLOB APP_SRC ${CMAKE_SOURCE_DIR}/src/*.cpp)
+list(FILTER APP_SRC EXCLUDE REGEX "(mkcatalog|bootmark)\\.cpp$")
 set(PS4_C_SRC ${CMAKE_SOURCE_DIR}/ps4c/cxa_guard.c ${CMAKE_SOURCE_DIR}/ps4c/clock_ids.c)
 
 # O link.x do OpenOrbis junta `.data` mas nao `.data.*`; com -fdata-sections isso zera globais no console.

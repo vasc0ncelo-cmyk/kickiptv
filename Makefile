@@ -7,7 +7,8 @@ PKGTOOL := $(BIN)/PkgTool.Core
 CONTENT_ID := IV0000-KICK00001_00-KICKIPTV00000000
 TITLE_ID := KICK00001
 TITLE := Kick IPTV
-SRCS := $(wildcard src/*.cpp)
+# mkcatalog.cpp e uma ferramenta de build (tem o proprio main): nao entra no app. bootmark.cpp fica fora de proposito.
+SRCS := $(filter-out src/mkcatalog.cpp src/bootmark.cpp,$(wildcard src/*.cpp))
 OBJS := $(patsubst src/%.cpp,build/%.o,$(SRCS))
 
 # mpv (igual GMCA): make USE_LIBMPV=1 PACBREW=/caminho/openorbis
