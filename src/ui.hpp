@@ -783,22 +783,28 @@ struct UI {
         return url;
     }
     // true = entrou alguma lista nova. 'choose' = se nao ha lista escolhida, escolhe a primeira encontrada.
+    std::set<std::string> ftpSeen_;
     bool scanFtpLists(bool choose) {
         static const char *dirs[] = {"/data/kickiptv_listas/", "/data/"};
         bool added = false;
-        for (const char *d : dirs) for (int i = 1; i <= 8; i++) {
-            const std::string base = std::string(d) + "lista" + std::to_string(i);
+        std::vector<std::pair<std::string, std::string>> cands;           // {base, caminho do .txt}
+        for (const char *d : dirs) for (int i = 1; i <= 8; i++) { const std::string b = std::string(d) + "lista" + std::to_string(i); cands.push_back({b, b + ".txt"}); }
+        cands.push_back({"/data/kickiptv_listas", "/data/kickiptv_listas"});            // tolerancia: um ARQUIVO chamado kickiptv_listas (ou .txt) em /data com o link
+        cands.push_back({"/data/kickiptv_listas.txt", "/data/kickiptv_listas.txt"});
+        for (const auto &cd : cands) {
+            const std::string &base = cd.first;
             std::string url;
-            const std::string txt = app.pf.readLocalFile(base + ".txt", 4096);
+            const std::string txt = app.pf.readLocalFile(cd.second, 4096);
             if (!txt.empty()) {
                 size_t e = txt.find_first_of("\r\n");                       // 1a linha nao vazia
                 std::string ln = txt;
                 size_t st = 0; while (st < ln.size() && (ln[st] == '\r' || ln[st] == '\n' || ln[st] == ' ' || ln[st] == '\t')) st++;
                 ln = ln.substr(st); e = ln.find_first_of("\r\n"); if (e != std::string::npos) ln.resize(e);
                 url = ftpNormalize(ln);
-            } else if (app.pf.localFileExists(base + ".m3u")) url = "file://" + base + ".m3u";
-            else if (app.pf.localFileExists(base + ".m3u8")) url = "file://" + base + ".m3u8";
+            } else if (base.find("lista") != std::string::npos && app.pf.localFileExists(base + ".m3u")) url = "file://" + base + ".m3u";
+            else if (base.find("lista") != std::string::npos && app.pf.localFileExists(base + ".m3u8")) url = "file://" + base + ".m3u8";
             if (url.empty()) continue;
+            if (!ftpSeen_.count(base)) { ftpSeen_.insert(base); app.pf.diag("ftp-lista-encontrada " + base + (txt.empty() ? " (arquivo m3u)" : " (txt)")); }
             bool have = false; for (auto &u : m3uLists) if (u == url) have = true;
             if (have) continue;
             addSavedList(url, false); added = true;
@@ -1659,6 +1665,7 @@ private:
         else {
             for (size_t i = 0; i < m3uLists.size(); i++) v.push_back({2, (int)i, "Lista IPTV " + std::to_string(i + 1), m3uLists[i] == m3uUrl ? "ativa" : ""});   // so o numero: o endereco (usuario/senha) fica salvo mas nunca aparece
             v.push_back({3, 0, "+  Adicionar lista IPTV", ""});
+            v.push_back({0, 0, "Por FTP: /data/kickiptv_listas/lista1.txt (link) ou lista1.m3u (arquivo)", ""});
             if (!m3uUrl.empty()) v.push_back({4, 0, "Atualizar a lista ativa", ""});
         }
         return v;
