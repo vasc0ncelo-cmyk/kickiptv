@@ -181,6 +181,7 @@ struct NetClient {
     // GET simples. Retorna true se conseguiu falar com o servidor (mesmo com status de erro).
     bool get(const std::string &url, std::string &body, int &status, size_t maxBytes = 1536 * 1024,
              const char *userAgent = nullptr, const char *referer = nullptr, unsigned timeoutSec = 15) {
+        bgYield(); FgScope fgs_;                  // o que o usuario pede passa na frente do segundo plano
         const auto t0 = std::chrono::steady_clock::now();
         std::lock_guard<std::recursive_mutex> httpLk(httpMx);
         const auto t1 = std::chrono::steady_clock::now();
@@ -246,6 +247,7 @@ struct NetClient {
 
     // Requisicao da API oficial da Kick: GET com "Authorization: Bearer ..." ou POST de formulario (token). Resposta pequena (JSON).
     bool request(bool post, const std::string &url, const std::string &auth, const std::string &postBody, std::string &body, int &status) {
+        bgYield(); FgScope fgs_;
         std::lock_guard<std::recursive_mutex> httpLk(httpMx);
         status = 0; body.clear();
         if (!init()) return false;
@@ -435,6 +437,7 @@ struct NetClient {
     // 'status': 206 = ok | 416 = alem do fim | 200 = o servidor ignorou o Range (nao le o resto: derruba a conexao).
     std::string lastErrInfo; int lastRetryAfter = 0;         // ultimo erro HTTP (>=400) visto em getRange
     bool getRange(Session &s, const std::string &url, uint64_t from, uint64_t to, std::string &body, int &status, uint64_t *total = nullptr) {
+        bgYield(); FgScope fgs_;
         std::lock_guard<std::recursive_mutex> httpLk(httpMx);
         for (int attempt = 0; attempt < 2; attempt++) {
             status = 0; body.clear();
@@ -506,6 +509,7 @@ static NetClient &g_net = *new NetClient;
 // Leitura em blocos de 1 MB (antes: 1 requisicao HTTP por leitura de 128 KB => ~350 KB/s). Sem thread extra: a leitura roda
 // na thread do demuxer do mpv, como na versao que ja funcionava (a thread de leitura antecipada derrubava o app).
 struct KickMpvStream {
+    FgHold hold;                         // enquanto o video esta aberto, catalogo/capas em segundo plano esperam (painel nao recusa o video)
     std::string url;
     NetClient::Session sess;
     uint64_t size = 0;
