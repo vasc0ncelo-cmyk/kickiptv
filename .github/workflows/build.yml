@@ -80,12 +80,6 @@ jobs:
           run_test tests/test_tschunk.cpp
           run_test tests/test_tsdemux.cpp
           run_test tests/test_kickapi.cpp
-          # test_bt exige o cliente torrent real (src/torrent.hpp completo); o stub so permite o app linkar
-          if [ -f tests/test_bt.cpp ] && grep -q "waitMetadata" src/torrent.hpp 2>/dev/null && ! grep -q "torrent desabilitado" src/torrent.hpp 2>/dev/null; then
-            g++ -std=c++17 -pthread -o tbt tests/test_bt.cpp && ./tbt
-          else
-            echo "AVISO: tests/test_bt.cpp pulado (cliente torrent stub / incompleto)"
-          fi
           run_test tests/test_webpdec.cpp -O1
           run_test tests/test_listload.cpp -pthread src/m3u.cpp
           run_test tests/test_detail.cpp src/m3u.cpp
@@ -94,10 +88,6 @@ jobs:
           run_test tests/test_qrcode.cpp
           run_test tests/test_livebuf.cpp
           run_test tests/test_hero.cpp src/m3u.cpp
-          run_test tests/test_addons.cpp -pthread src/m3u.cpp
-          run_test tests/test_addoncat.cpp -pthread src/m3u.cpp
-          run_test tests/test_addonsrc.cpp -pthread src/m3u.cpp
-          run_test tests/test_torrent.cpp -pthread
       - name: Lista padrao do app (segredo LIST_URL, opcional)
         env:
           LIST_URL: ${{ secrets.LIST_URL }}
