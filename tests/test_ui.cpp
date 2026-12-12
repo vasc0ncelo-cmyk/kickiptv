@@ -59,8 +59,8 @@ int main() {
     assert(f.store["m3ulists"] == "http://servidor.com/lista.m3u\n" && ui.m3uLists.size() == 1);
     assert(a.list.channels.size() == 1 && a.list.movies.size() == 1);
     ui.handle(Input::Up); ui.handle(Input::Up);                                          // de volta a "Fonte"
-    ui.handle(Input::Right); assert(ui.screen == Screen::Source && !a.addonMode);   // addons desabilitados: esquerda/direita nao trocam a fonte
-    ui.handle(Input::Left); assert(!a.addonMode);
+    ui.handle(Input::Right); assert(ui.screen == Screen::Source);   // esquerda/direita nao trocam a fonte
+    ui.handle(Input::Left); assert(ui.screen == Screen::Source);
     { Rec r; ui.render(r); }
     ui.handle(Input::Back); assert(ui.screen == Screen::Home);
     // reabrir o app: carrega a lista guardada
