@@ -4767,7 +4767,7 @@ int main() {
             if (pressed & B_CIRCLE)   { ui.textKind = 0; mode = Mode::Menu; dirty = true; continue; }
             if (done) {
                 mode = Mode::Menu; dirty = true;
-                if (!kbd.text.empty() || ui.textKind == 2 || ui.textKind == 6 || ui.textKind == 7) { pf.pendingText = kbd.text; pf.hasPendingText = true; }
+                if (!kbd.text.empty() || ui.textKind == 2) { pf.pendingText = kbd.text; pf.hasPendingText = true; }
                 else ui.textKind = 0;
                 continue;
             }
@@ -5362,8 +5362,7 @@ int main() {
         }
         if (pf.kbdRequested) {                    // X em "Digitar @streamer": abre o teclado na tela
             pf.kbdRequested = false;
-            kbd.open(ui.textInitial(), ui.textKind == 2 || ui.textKind == 5 || ui.textKind == 6 || ui.textKind == 7,
-                     ui.textKind == 3 ? 2 : (ui.textKind == 2 ? 1 : (ui.textKind == 5 ? 3 : (ui.textKind == 6 ? 4 : (ui.textKind == 7 ? 5 : 0)))));
+            kbd.open(ui.textInitial(), ui.textKind == 2, ui.textKind == 3 ? 2 : (ui.textKind == 2 ? 1 : 0));
             mode = Mode::Kbd; dirty = true;
             continue;
         }

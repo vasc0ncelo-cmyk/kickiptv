@@ -660,32 +660,15 @@ struct UI {
     }
     // Coisas que chegam de threads (backdrop/sinopse/logo do banner): chamar de tempos em tempos no laco principal. true = mudou algo.
     bool asyncPoll() {
-        bool addonChg = false;
-        if (app.addonsPoll()) {                              // os addons carregaram/mudaram: Filmes e Series passam a vir deles
-            addonChg = true;
-            for (int i = 2; i <= 3; i++) { cursor[i] = scroll[i] = catCur[i] = catScroll[i] = 0; }
-            level = 0; inItems = false; searchQ.clear(); searchHits.clear(); curSeries.clear();
-            recSig.clear(); if (tab == Tab::Movies || tab == Tab::Series) { refreshRecents(); wantAutoOpen(); }
-        }
-        if (app.addonPrefetchTick()) addonChg = true;        // categorias dos addons chegando em segundo plano
-        for (auto &d : app.addonTakeDropped()) {             // categoria vazia removida: mantem o cursor na mesma categoria
-            addonChg = true;
-            const Tab tb = d.first == 2 ? Tab::Channels : d.first == 0 ? Tab::Movies : Tab::Series;
-            const int ti = (int)tb;
-            if (d.second < catCur[ti]) catCur[ti]--;
-            else if (d.second == catCur[ti]) { if (tb == tab) inItems = false; cursor[ti] = scroll[ti] = 0; }
-            const int n = (int)cats(tb).size();
-            if (catCur[ti] >= n) catCur[ti] = std::max(0, n - 1);
-            if (catScroll[ti] > catCur[ti]) catScroll[ti] = catCur[ti];
-        }
+        bool chg = false;
         if (screen == Screen::Detail && !detailSeries && !detailMetaDone && !detailUrl.empty()) {     // dados do filme chegaram da thread?
             Entry e; e.url = detailUrl; DetailMeta m = detailMeta;
-            if (app.movieMeta(e, m)) { detailMeta = m; detailMetaDone = true; addonChg = true; }
+            if (app.movieMeta(e, m)) { detailMeta = m; detailMetaDone = true; chg = true; }
         }
-        if (screen != Screen::Home) return addonChg;
+        if (screen != Screen::Home) return chg;
         const int v = heroInfoVer_; const size_t n = hero.size();
         heroRebuild(); heroApplyInfo();
-        return addonChg || v != heroInfoVer_ || n != hero.size();
+        return chg || v != heroInfoVer_ || n != hero.size();
     }
     float pulse() const { return fxBreath() ? 0.80f + 0.20f * uiSin((float)animT * 3.2f) : 0.90f; }   // brilho do foco (fixo; "respirando" so no nivel de efeitos 2)
     int pk(int base) const { return (int)(base * pulse()); }
@@ -779,9 +762,6 @@ struct UI {
             if (m3uUrl.empty() && !d.empty()) m3uUrl = d.front();
             saveLists(); app.pf.saveSetting("m3useed", "1");
         }
-        app.srcMode = "iptv";  // forçado: só lista IPTV / painel Xtream (addons desabilitados)
-        app.pf.saveSetting("srcmode", "iptv");
-        app.addonMode = false;
     }
     static constexpr size_t kMaxLists = 8;
     void saveLists() { std::string s; for (auto &u : m3uLists) s += u + "\n"; app.pf.saveSetting("m3ulists", s); }
@@ -808,9 +788,6 @@ struct UI {
             if (app.applyXtreamCacheOnly(urls[i])) {
                 m3uUrl = urls[i];
                 app.pf.saveSetting("m3u", urls[i]);
-                app.srcMode = "iptv";
-                app.pf.saveSetting("srcmode", "iptv");
-                app.addonMode = false;
                 app.say("Categorias prontas (cache)");
                 if (!app.bgReloadBusy()) app.startBackgroundReload(urls[i]);
                 return;
@@ -820,9 +797,6 @@ struct UI {
         // Sem cache: sobe a UI e busca o painel em segundo plano
         m3uUrl = urls[0];
         app.pf.saveSetting("m3u", m3uUrl);
-        app.srcMode = "iptv";
-        app.pf.saveSetting("srcmode", "iptv");
-        app.addonMode = false;
         app.say("Carregando categorias...");
         app.startBackgroundReload(m3uUrl);
     }
@@ -1291,10 +1265,6 @@ struct UI {
     // texto confirmado no teclado
     void onText(const std::string &raw) {
         int kind = textKind; textKind = 0;
-        if (kind == 5 || kind == 6 || kind == 7) {
-            // addons / Real-Debrid / AllDebrid / servidor de torrent desabilitados
-            return;
-        }
         if (kind == 2) {
             const bool adding = addingList; addingList = false;
             if (adding && raw.find_first_not_of(" \t\r\n") == std::string::npos) return;     // adicionar sem digitar nada: ignora
@@ -1340,8 +1310,6 @@ struct UI {
     std::string textInitial() const {
         if (textKind == 2) return std::string();                           // o endereco da lista nunca volta para a tela (so "Lista IPTV N")
         if (textKind == 3) return searchQ;
-        if (textKind == 6) return std::string();                           // token: nunca mostra o salvo
-        if (textKind == 7) return app.torrentServer();
         return kickLast;
     }
 
@@ -1367,16 +1335,12 @@ struct UI {
             }
         }
         if (url.compare(0, 7, "http://") != 0 && url.compare(0, 8, "https://") != 0) url = "http://" + url;
-        const bool wasAddons = useAddons();
-        if (wasAddons) { app.srcMode = "iptv"; app.addonMode = false; app.addonResetSig(); }      // lista digitada = passa a usar a lista IPTV
         // A lista digitada fica SALVA antes de baixar: se o download falhar (rede, servidor lento), ela continua na lista de escolha
         // e o usuario so precisa recarregar, em vez de digitar tudo de novo.
         m3uUrl = url; app.pf.saveSetting("m3u", url); addSavedList(url);
         if (app.loadM3U(url)) {
-            if (wasAddons) app.pf.saveSetting("srcmode", "iptv");
             resetBrowse();
         } else {
-            if (wasAddons) app.pf.saveSetting("srcmode", "iptv");                    // a lista continua sendo a fonte (sem voltar para addons sozinho)
             app.say("Lista salva, mas nao carregou agora - escolha-a em Fonte para tentar de novo");
         }
     }
@@ -1479,18 +1443,17 @@ struct UI {
         backgroundCovers();
         if (dbg) dbg("ui-capas-ok");
         uiHeader(r, timeText, dateText);
-        // Chip da fonte ativa (sempre visivel): IPTV ou ADDONS
+        // Chip da fonte ativa (sempre visivel): IPTV
         {
             using namespace theme;
-            const bool add = useAddons();
-            const char *lab = add ? "ADDONS" : "IPTV";
+            const char *lab = "IPTV";
             const int fs = 18;
             const int tw = sansWidth(lab, fs, SansBold);
             const int pw = tw + 28, ph = 30;
             const int px = 73 + uiLogoWidth(69) + 28, py = 58;
-            r.roundRect(px, py, pw, ph, 14, add ? 0xFF2A1F3D : 0xFF0A2A14);
-            r.roundRect(px, py, 6, ph, 3, add ? 0xFFB06EFF : GREEN);
-            sansDraw(r, px + 16, py + 6, lab, add ? 0xFFE8D6FF : GREEN, fs, SansBold);
+            r.roundRect(px, py, pw, ph, 14, 0xFF0A2A14);
+            r.roundRect(px, py, 6, ph, 3, GREEN);
+            sansDraw(r, px + 16, py + 6, lab, GREEN, fs, SansBold);
         }
         drawAmbient(r);                                     // particulas e brilho dos riscos de neon (atras do conteudo)
         if (dbg) dbg("ui-header-ok");
@@ -1565,10 +1528,6 @@ private:
     }
     void handleItems(Input in) {
         int t = (int)tab, n = itemCount();
-        if ((in == Input::Down || in == Input::PageDown) && app.addonMode && !searching() && (tab == Tab::Movies || (tab == Tab::Series && level == 0)) && n > 0 && cursor[t] + kCols >= n) {
-            const Category *cc = curCat();                  // fim da lista: busca a proxima pagina do catalogo do addon
-            if (cc && !cc->id.empty() && app.addonMore(tab, cc->id)) n = itemCount();
-        }
         if (gridMode()) {                                  // grade de posters: setas andam de 1 em 1 (esq/dir) e de linha em linha (cima/baixo)
             int cur = cursor[t];
             switch (in) {
@@ -1640,9 +1599,8 @@ private:
         if (homeRow != 3 || !hasDonate()) homeCol3 = 0;
     }
 
-    // ---------- Tela "Fontes": somente Lista IPTV / painel Xtream (addons, Stremio, torrent e debrid desabilitados) ----------
+    // ---------- Tela "Fontes": somente Lista IPTV / painel Xtream  ----------
     struct SrcRow { int kind; int idx; std::string a, b; };   // kind: 0 titulo | 2 lista | 3 adicionar lista | 4 atualizar
-    bool useAddons() const { return false; }  // addons/Stremio permanentemente desabilitados
     std::vector<SrcRow> srcRows() const {
         std::vector<SrcRow> v;
         v.push_back({0, 0, "LISTAS IPTV / PAINEL XTREAM", ""});
@@ -1662,24 +1620,6 @@ private:
         int top = srcCur; while (top > 0 && rows[top - 1].kind == 0) top--;      // o titulo da secao fica junto
         if (top < srcScroll) srcScroll = top;
         if (srcCur >= srcScroll + kSrcVisible) srcScroll = srcCur - kSrcVisible + 1;
-    }
-    void setSourceMode(bool /*addons*/) {
-        // Addons/Stremio desabilitados: sempre força modo IPTV / painel Xtream
-        const bool wasAddons = app.addonMode;
-        app.srcMode = "iptv"; app.pf.saveSetting("srcmode", "iptv");
-        app.addonResetSig();
-        resetBrowse();
-        if (false) {
-            app.say("Fonte: Addons Stremio");
-            bool anyCat = false; for (auto &a : app.addonMgr.snapshot()) if (a.state == addons::Ready && a.hasCatalog) anyCat = true;
-            if (!anyCat) app.say("Fonte: Addons - nenhum addon com catálogo carregado ainda (adicione um abaixo)");
-        } else {
-            app.addonMode = false;
-            if (wasAddons) {
-                if (!m3uUrl.empty()) { requestReload(); app.say("Fonte: Lista IPTV - recarregando a lista..."); }
-                else { app.list = Playlist(); app.clearXtream(); app.say("Fonte: Lista IPTV - nenhuma lista adicionada"); }
-            } else app.say("Fonte: Lista IPTV");
-        }
     }
     void handleSource(Input in) {
         if (textKind == 0) addingList = false;
@@ -1728,7 +1668,7 @@ private:
         const int W = r.width();
         uiKMark(r, 73, 146, 40, 41, GREEN);
         uiHeavy(r, 130, 152, "FONTES", TEXT, 36);
-        uiText(r, 130, 196, "Escolha de onde vêm os filmes e séries e gerencie suas listas e addons.", MUTED, 20);
+        uiText(r, 130, 196, "Escolha de onde vêm os filmes e séries e gerencie suas listas.", MUTED, 20);
         r.fillRect(73, 232, W - 146, 2, 0xFF1C1C1C);
         auto rows = srcRows();
         const int x = 73, w = W - 146, rh = 64, gap = 8;
@@ -1745,7 +1685,6 @@ private:
             if (!s.b.empty()) uiText(r, x + w - 28 - (rightW - 40), y + 19, s.b, (s.b == "ativa" || s.kind == 1) ? GREEN : SOFT, 22, s.kind == 1);
             y += rh + gap;
         }
-        if (useAddons() && !app.addonMode) uiText(r, x + 6, y + 6, "Aguardando um addon com catálogo (filmes/séries)...", MUTED, 20);
     }
 
     std::string noListMsg() const { return listLocked() ? "A lista ainda não carregou" : "Nenhuma lista M3U adicionada"; }
@@ -2263,7 +2202,6 @@ private:
     }
 
 public:
-    bool sourceIsAddons() const { return useAddons(); }      // (useAddons e privado; o loop principal precisa saber a fonte ativa)
     void onListUpdated() { resetBrowse(); }                  // lista recarregada em segundo plano: volta o cursor ao inicio
     // Pagina de detalhes (detailpage.hpp)
     void openMovieDetail(const Entry &e, const std::string &category);

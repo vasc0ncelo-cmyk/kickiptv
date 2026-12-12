@@ -35,19 +35,10 @@ struct Keyboard {
         return s;
     }
     void open(const std::string &initial, bool url, int mode = 0) {
-        text = initial; cx = cy = 0; shift = false; lock = false; symbols = false; isUrl = url || mode == 1 || mode == 3 || mode == 4 || mode == 5;
+        text = initial; cx = cy = 0; shift = false; lock = false; symbols = false; isUrl = url || mode == 1;
         if (mode == 2) {
             maxLen = 80; title = "Buscar";
             subtitle = "X digita  |  #+ = simbolos  |  △ espaco  |  R1 OK";
-        } else if (mode == 4) {
-            maxLen = 200; title = "Token do Real-Debrid";
-            subtitle = "Pegue em real-debrid.com/apitoken  |  vazio+OK remove";
-        } else if (mode == 5) {
-            maxLen = 120; title = "Servidor de torrent na rede";
-            subtitle = "IP:porta do Stremio Server no seu PC (ex.: 192.168.0.10:11470)  |  vazio+OK remove";
-        } else if (mode == 3) {
-            maxLen = 500; title = "Link do addon (manifest.json)";
-            subtitle = "Selecione #+ = para simbolos  |  aceita https:// e stremio://";
         } else if (isUrl) {
             maxLen = 500; title = "Endereco da lista M3U";
             subtitle = "Selecione #+ = para simbolos  |  vazio+OK remove lista";
