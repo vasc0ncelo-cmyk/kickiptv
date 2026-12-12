@@ -537,6 +537,15 @@ struct KickMpvStream {
     uint64_t abs = 0;          // posicao propria no StreamBuf do alimentador
     std::shared_ptr<struct LiveHttp> lh;   // canal ao vivo (MPEG-TS cru): conexao continua, sem tamanho e sem seek
     std::atomic<bool> cancelled{false};    // o mpv pediu para abortar: a leitura bloqueada volta na hora
+    std::shared_ptr<struct TailPre> tail;  // final do arquivo baixado em paralelo (MP4 com o "moov" no fim: abre em 1 pedido, nao em 4 em fila)
+};
+// Final do arquivo (ate 8 MB) baixado numa thread propria, ENQUANTO o mpv le o comeco. Muitos filmes/series em MP4 tem o indice (moov) no fim:
+// antes eram 4 pedidos em fila (~5 s cada) antes do video comecar. A thread nao toca no stream: so no objeto compartilhado.
+struct TailPre {
+    std::atomic<int> state{0};             // 1 baixando | 2 pronto | 3 falhou
+    std::atomic<bool> cancel{false};
+    uint64_t off = 0;
+    std::string data;
 };
 // Canal ao vivo: UMA conexao GET sem Range que fica aberta e enche um buffer deslizante; o mpv le em sequencia. Antes o canal era aberto como
 // arquivo (Range 0-2MB): a resposta "200" com so os primeiros KB virava o "tamanho do arquivo" (~4 s de video) e a transmissao congelava no fim.
@@ -705,6 +714,12 @@ static void *kickMpvOpen(void * /*ud*/, const char *url0, uint64_t *size_out) {
         got = g_net.getRange(s->sess, s->url, 0, kMpvChunk - 1, tip, st, &total);
         { char tb[120]; snprintf(tb, sizeof tb, "mpv-open-429-retry got=%d http=%d bytes=%zu", got ? 1 : 0, st, tip.size()); trace(tb); }
     }
+    if (got && (st == 503 || st == 502 || st == 504) && !s->cancelled.load()) {      // painel ocupado: uma nova tentativa rapida na MESMA conexao
+        sceKernelUsleep(250000);
+        tip.clear(); st = 0; total = 0;
+        got = g_net.getRange(s->sess, s->url, 0, kMpvChunk - 1, tip, st, &total);
+        { char tb[120]; snprintf(tb, sizeof tb, "mpv-open-503-retry got=%d http=%d bytes=%zu", got ? 1 : 0, st, tip.size()); trace(tb); }
+    }
     // alguns paineis recusam Range: tenta GET simples se o Range falhou
     if (!got || (st != 206 && st != 200) || tip.empty()) {
         g_net.closeSession(s->sess); s->opened = false;
@@ -723,6 +738,27 @@ static void *kickMpvOpen(void * /*ud*/, const char *url0, uint64_t *size_out) {
     s->size = total;
     if (size_out) *size_out = total;
     s->cache = std::move(tip); s->cacheOff = 0;
+    if (st == 206 && total >= (24ull << 20)) {                       // arquivo grande e com Range: ja busca o final em paralelo
+        auto tp = std::make_shared<TailPre>();
+        tp->off = total - (8ull << 20); tp->state = 1;
+        s->tail = tp;
+        const std::string turl = s->url; const uint64_t tot = total;
+        try {
+            std::thread([tp, turl, tot] {
+                NetClient::Session ts; ts.recvSec = 30; bool ok = false;
+                try {
+                    if (g_net.openSession(ts, turl) && !tp->cancel.load()) {
+                        int tst = 0; uint64_t tt = 0;
+                        ok = g_net.getRange(ts, turl, tp->off, tot - 1, tp->data, tst, &tt) && tst == 206 && tp->data.size() == (size_t)(tot - tp->off);
+                    }
+                    g_net.closeSession(ts);
+                } catch (...) { ok = false; }
+                if (!ok) std::string().swap(tp->data);
+                tp->state = ok ? 2 : 3;
+            }).detach();
+            trace("mpv-final-em-paralelo");
+        } catch (...) { tp->state = 3; }
+    }
     trace("mpv-stream-aberto");
     return s;
 }
@@ -758,12 +794,23 @@ static int64_t kickMpvRead(void *cookie, uint64_t offset, char *buf, uint64_t n)
     if (nrd.fetch_add(1) < 6) { char t[96]; snprintf(t, sizeof t, "mpv-read off=%llu n=%llu", (unsigned long long)offset, (unsigned long long)n); trace(t); }
     if (s->cancelled.load()) return -1;
     if (s->size > 0 && offset >= s->size) return 0;
+    if (s->tail && offset >= s->tail->off && (offset < s->cacheOff || offset >= s->cacheOff + s->cache.size())) {
+        TailPre &T = *s->tail;
+        for (int i = 0; i < 3000 && T.state.load() == 1 && !s->cancelled.load(); i++) sceKernelUsleep(10000);     // ate 30 s esperando o final chegar
+        if (s->cancelled.load()) return -1;
+        if (T.state.load() == 2 && offset - T.off < T.data.size()) {
+            uint64_t from = offset - T.off, take = T.data.size() - from;
+            if (take > n) take = n;
+            memcpy(buf, T.data.data() + from, (size_t)take);
+            return (int64_t)take;
+        }
+    }
     if (offset < s->cacheOff || offset >= s->cacheOff + s->cache.size()) {
         if (!s->opened) { if (!g_net.openSession(s->sess, s->url)) return -1; s->opened = true; }
         std::string body; int st = 0; uint64_t total = 0; bool ok = false;
         for (int attempt = 0; attempt < 3 && !ok; attempt++) {
             body.clear(); st = 0; total = 0;
-            if (g_net.getRange(s->sess, s->url, offset, offset + kMpvChunk - 1, body, st, &total) && (st == 206 || st == 416 || (st == 200 && offset == 0))) { ok = true; break; }
+            if (g_net.getRange(s->sess, s->url, offset, offset + (offset > 0 ? 2 * kMpvChunk : kMpvChunk) - 1, body, st, &total) && (st == 206 || st == 416 || (st == 200 && offset == 0))) { ok = true; break; }
             g_net.closeSession(s->sess); s->opened = false;
             if (!g_net.openSession(s->sess, s->url)) return -1;
             s->opened = true;
@@ -790,6 +837,7 @@ static void kickMpvClose(void *cookie) {
         if (--lh->users <= 0) { lh->stop = true; lh->sb.abort(); if (g_liveHttp == lh) g_liveHttp.reset(); trace("canal-fechado"); }   // so o ultimo fecha a conexao
         return;
     }
+    if (s->tail) s->tail->cancel = true;
     if (s->opened) g_net.closeSession(s->sess);
     delete s;
 }
