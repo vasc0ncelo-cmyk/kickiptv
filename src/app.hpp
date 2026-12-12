@@ -248,6 +248,11 @@ struct App {
         }).detach();
     }
     // Thread principal: se terminou, aplica. true = UI deve redesenhar.
+    static bool sameCats(const std::vector<Category> &x, const std::vector<Category> &y) {
+        if (x.size() != y.size()) return false;
+        for (size_t i = 0; i < x.size(); i++) if (x[i].id != y[i].id || x[i].name != y[i].name) return false;
+        return true;
+    }
     bool pollBackgroundReload() {
         if (!bgReload_.done.exchange(false)) return false;
         int code; std::string msg, url; bool isXt; XtreamAcct acct; Playlist pl;
@@ -257,6 +262,13 @@ struct App {
             isXt = bgReload_.isXtream; acct = bgReload_.acct; pl = std::move(bgReload_.list);
         }
         if (code == 1 && isXt) {
+            // Mesma conta e mesmas categorias da copia que ja esta na tela: NAO refaz nada (antes recarregava o catalogo inteiro do zero).
+            if (xt.active && xtCatCacheKey(xt.acct) == xtCatCacheKey(acct) && sameCats(list.channelCats, pl.channelCats) &&
+                sameCats(list.movieCats, pl.movieCats) && sameCats(list.seriesCats, pl.seriesCats)) {
+                saveXtreamCatCache(acct, list);
+                say("Lista conferida: " + summary());
+                return true;
+            }
             clearXtream();
             useXtream(acct, std::move(pl));
             say("Lista atualizada: " + std::to_string(list.channelCats.size()) + " cat. canais | " +
@@ -545,10 +557,11 @@ struct App {
         // Varias categorias por quadro (ate ~12 ms): com a copia local sao centenas de categorias prontas e uma por quadro levaria segundos.
         const auto tb = std::chrono::steady_clock::now();
         bool any = false;
-        for (int i = 0; i < 512; i++) {
+        const double budget = (pfs_ && itemsFromCache_) ? 0.024 : 0.012;     // copia local: tudo ja esta em memoria, usa mais tempo por quadro
+        for (int i = 0; i < 4096; i++) {
             any |= prefetchTickOne();
             if (!pfs_ || !xt.active) break;
-            if (std::chrono::duration<double>(std::chrono::steady_clock::now() - tb).count() > 0.012) break;
+            if (std::chrono::duration<double>(std::chrono::steady_clock::now() - tb).count() > budget) break;
             if (!curActive_) { std::lock_guard<std::mutex> l(pfs_->m); if (pfs_->q.empty()) break; }
         }
         return any;
@@ -556,7 +569,7 @@ struct App {
     bool prefetchTickOne() {
         if (!pfs_ || !xt.active) return false;
         if (curActive_) {                                       // continua a categoria em andamento (fatia de ~10 ms)
-            bool fin = applySlice(0.010);
+            bool fin = applySlice(0.020);
             if (fin) { say("Carregando catalogo... " + std::to_string(pfs_ ? pfs_->done : 0) + "/" + std::to_string(pfs_ ? pfs_->total : 0) + " categorias"); }
             return true;
         }
@@ -585,7 +598,7 @@ struct App {
         if (!it.ok) return false;                               // falhou: continua lazy (abre ao apertar X)
         say("Carregando catalogo... " + std::to_string(pfs_->done) + "/" + std::to_string(pfs_->total) + " categorias");
         cur_ = std::move(it); curPos_ = 0; curActive_ = true; curItems_.clear(); curNames_.clear();
-        applySlice(0.010);
+        applySlice(0.020);
         return true;
     }
     // ---- Copia local do catalogo (/data/kickiptv_xtitems.dat) ----
@@ -660,7 +673,7 @@ struct App {
                 Tab curT = Tab::Channels; int curI = -1; bool curOk = false; PfItem it{Tab::Channels, -1, std::string(), true, {}};
                 auto flush = [&] {
                     if (!curOk) return;
-                    while (!sh->stop) { std::lock_guard<std::mutex> l(sh->m); if (sh->q.size() < 24) { sh->q.push_back(std::move(it)); break; } std::this_thread::sleep_for(std::chrono::milliseconds(5)); }
+                    while (!sh->stop) { std::lock_guard<std::mutex> l(sh->m); if (sh->q.size() < 400) { sh->q.push_back(std::move(it)); break; } std::this_thread::sleep_for(std::chrono::milliseconds(5)); }
                     curOk = false; it = PfItem{curT, -1, std::string(), true, {}};
                 };
                 while (p < end && !sh->stop) {
