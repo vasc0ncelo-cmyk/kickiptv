@@ -958,6 +958,7 @@ struct Ps4Platform : Platform {
         while (!out.empty() && (out.back() == '\n' || out.back() == '\r' || out.back() == ' ')) out.pop_back();
         return out;
     }
+    void diag(const std::string &m) override { trace(m.c_str()); }
     std::string readLocalFile(const std::string &path, size_t maxBytes) override {
         int fd = sceKernelOpen(path.c_str(), 0, 0);
         if (fd < 0) return "";

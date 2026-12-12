@@ -71,6 +71,7 @@ struct Platform {
         if (!httpGet(url, body)) return false;
         return sink(body.data(), body.size());
     }
+    virtual void diag(const std::string & /*msg*/) {}                       // linha no log do app (diagnostico)
     virtual std::string readLocalFile(const std::string & /*path*/, size_t /*maxBytes*/) { return ""; }   // arquivo local (listas colocadas por FTP)
     virtual bool localFileExists(const std::string & /*path*/) { return false; }
     virtual bool wasCancelled() { return false; }   // o ultimo httpStream foi cancelado pelo usuario?
