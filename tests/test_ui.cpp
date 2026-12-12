@@ -9,6 +9,9 @@ struct Fake : Platform {
     std::string played, asked;
     std::map<std::string, std::string> store;
     std::string lastUrl;
+    std::map<std::string, std::string> files;   // arquivos "locais" (listas por FTP)
+    std::string readLocalFile(const std::string &p, size_t) override { auto it = files.find(p); return it == files.end() ? "" : it->second; }
+    bool localFileExists(const std::string &p) override { return files.count(p) > 0; }
     bool httpGet(const std::string &url, std::string &b) override {
         lastUrl = url;
         if (url.find("kick.com") != std::string::npos) { b = "{\"playback_url\":\"https:\\/\\/k\\/a.m3u8\",\"livestream\":{\"id\":1}}"; return true; }
@@ -64,7 +67,7 @@ int main() {
     { Rec r; ui.render(r); }
     ui.handle(Input::Back); assert(ui.screen == Screen::Home);
     // reabrir o app: carrega a lista guardada
-    { Fake f2; f2.store = f.store; App a2(f2); UI u2(a2); u2.loadSaved(); assert(u2.hasSavedList()); }          // (loadSavedList agora so usa cache do painel Xtream e atualiza em segundo plano: sem thread solta no teste)
+    { Fake f2; f2.store = f.store; App a2(f2); UI u2(a2); u2.loadSaved(); u2.loadSaved(); assert(u2.hasSavedList()); }          // (loadSavedList agora so usa cache do painel Xtream e atualiza em segundo plano: sem thread solta no teste)
     // --- Canais ---
     ui.handle(Input::Up); ui.handle(Input::Right); ui.handle(Input::Right); ui.handle(Input::Right);   // CANAIS
     ui.handle(Input::Confirm); assert(ui.screen == Screen::List && ui.tab == Tab::Channels && !ui.inItems);
@@ -173,7 +176,7 @@ int main() {
         assert(fl.lastUrl == "http://painel.com/lista.m3u?x=1" && al.list.channels.size() == 1 && al.list.movies.size() == 1);
         assert(fl.store["m3u"] == "http://painel.com/lista.m3u?x=1");
         // reabrir o app: continua na lista padrao
-        { Fake f2; f2.store = fl.store; f2.store["m3u"] = "http://outra-lista.com/y.m3u"; App a2(f2); UI u2(a2); u2.defaultUrl = ul.defaultUrl; u2.loadSaved(); assert(u2.m3uUrl == ul.defaultUrl); }
+        { Fake f2; f2.store = fl.store; f2.store["m3u"] = "http://outra-lista.com/y.m3u"; App a2(f2); UI u2(a2); u2.loadSaved(); u2.defaultUrl = ul.defaultUrl; u2.loadSaved(); assert(u2.m3uUrl == ul.defaultUrl); }
         // lista ainda nao carregou (sem rede): as telas avisam e mandam usar ATUALIZAR
         { Fake f3; App a3(f3); UI u3(a3); u3.defaultUrl = "http://painel.com/x"; u3.loadSaved();
           u3.screen = Screen::List; u3.tab = Tab::Movies; Rec r; u3.render(r);
@@ -329,7 +332,7 @@ int main() {
     }
     // --- animacao (sem sons) ---
     {
-        Fake f2; App a2(f2); UI u2(a2);
+        Fake f2; App a2(f2); UI u2(a2); u2.loadSaved();
         assert(u2.tick(10.0) && u2.fadeAt == 10.0);
         u2.tick(10.1); assert(u2.fadeAt == 10.0);                    // mesma tela: nao reinicia
         u2.handle(Input::Right); u2.screen = Screen::List; u2.tick(11.0); assert(u2.fadeAt == 11.0);   // tela mudou: reinicia a transicao
@@ -368,6 +371,19 @@ int main() {
         ud.handle(Input::Back); assert(ud.screen == Screen::Home && ud.homeRow == 3 && ud.homeCol3 == 1);
         ud.handle(Input::Left); ud.handle(Input::Confirm); assert(ud.screen == Screen::Help); ud.handle(Input::Back);
         ud.handle(Input::Up); ud.handle(Input::Up); assert(ud.homeRow == 1);        // sai da linha de baixo normalmente
+    }
+    // --- listas por FTP: lista1.txt (link / "servidor usuario senha") e lista2.m3u (arquivo) viram "Lista IPTV N" sem mostrar o endereco ---
+    {
+        Fake f2; f2.store["m3useed"] = "1"; f2.files["/data/kickiptv_listas/lista1.txt"] = "\n  srv.exemplo.com usuario senha \n";
+        f2.files["/data/kickiptv_listas/lista2.m3u"] = "#EXTM3U\n";
+        App a2(f2); UI u2(a2); u2.loadSaved();
+        assert(u2.m3uLists.size() == 2);
+        assert(u2.m3uLists[0] == "http://srv.exemplo.com/get.php?username=usuario&password=senha&type=m3u_plus&output=ts");
+        assert(u2.m3uLists[1] == "file:///data/kickiptv_listas/lista2.m3u");
+        assert(u2.m3uUrl == u2.m3uLists[0]);                                  // sem lista escolhida: a 1a encontrada vira a ativa
+        // (os rotulos "Lista IPTV N" sao montados em srcRows, privado: aqui basta conferir que as URLs ficaram guardadas)
+        f2.files["/data/lista3.txt"] = "http://outro.com/x.m3u";                 // aparece sem reabrir o app
+        assert(u2.scanFtpLists(false) && u2.m3uLists.size() == 3 && !u2.scanFtpLists(false));
     }
     std::cout << "OK\n";
 }
