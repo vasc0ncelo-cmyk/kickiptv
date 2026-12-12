@@ -181,8 +181,18 @@ struct NetClient {
     // GET simples. Retorna true se conseguiu falar com o servidor (mesmo com status de erro).
     bool get(const std::string &url, std::string &body, int &status, size_t maxBytes = 1536 * 1024,
              const char *userAgent = nullptr, const char *referer = nullptr, unsigned timeoutSec = 15) {
+        const auto t0 = std::chrono::steady_clock::now();
         std::lock_guard<std::recursive_mutex> httpLk(httpMx);
-        return getImpl(url, body, status, maxBytes, userAgent, referer, timeoutSec);
+        const auto t1 = std::chrono::steady_clock::now();
+        const bool ok = getImpl(url, body, status, maxBytes, userAgent, referer, timeoutSec);
+        const auto t2 = std::chrono::steady_clock::now();
+        const long long wq = std::chrono::duration_cast<std::chrono::milliseconds>(t1 - t0).count(), wn = std::chrono::duration_cast<std::chrono::milliseconds>(t2 - t1).count();
+        if (wq + wn > 700) {                                      // diagnostico: fila atras de outro download x tempo do proprio servidor
+            size_t a = url.find("://"); a = a == std::string::npos ? 0 : a + 3; size_t e = url.find_first_of("/?", a);
+            char b[220]; snprintf(b, sizeof b, "http-lento host=%s fila=%lldms rede=%lldms http=%d bytes=%zu", url.substr(a, e == std::string::npos ? std::string::npos : e - a).c_str(), wq, wn, status, body.size());
+            trace(b);
+        }
+        return ok;
     }
     bool getImpl(const std::string &url, std::string &body, int &status, size_t maxBytes,
                  const char *userAgent, const char *referer, unsigned timeoutSec) {
@@ -4214,6 +4224,7 @@ int main() {
     App app(pf);
     app.heroInfoEnabled = true;
     app.tmdbKey = tmdbKey();
+    app.xtLog = [](const std::string &m) { trace(m.c_str()); };         // diagnostico: tempo de cada categoria / conexao ao painel
     app.prefetch = true;                       // painel Xtream: baixa o catalogo todo em segundo plano ao conectar
     pf.app = &app;
     UI ui(app);
