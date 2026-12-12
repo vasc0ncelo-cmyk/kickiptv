@@ -59,12 +59,12 @@ int main() {
     assert(f.store["m3ulists"] == "http://servidor.com/lista.m3u\n" && ui.m3uLists.size() == 1);
     assert(a.list.channels.size() == 1 && a.list.movies.size() == 1);
     ui.handle(Input::Up); ui.handle(Input::Up);                                          // de volta a "Fonte"
-    ui.handle(Input::Right); assert(a.srcMode == "addons" && f.store["srcmode"] == "addons");   // alterna a fonte (sem addons: nada some)
-    ui.handle(Input::Left); assert(a.srcMode == "iptv" && !a.addonMode);
+    ui.handle(Input::Right); assert(ui.screen == Screen::Source && !a.addonMode);   // addons desabilitados: esquerda/direita nao trocam a fonte
+    ui.handle(Input::Left); assert(!a.addonMode);
     { Rec r; ui.render(r); }
     ui.handle(Input::Back); assert(ui.screen == Screen::Home);
     // reabrir o app: carrega a lista guardada
-    { Fake f2; f2.store = f.store; App a2(f2); UI u2(a2); u2.loadSaved(); assert(u2.hasSavedList()); u2.loadSavedList(); assert(a2.list.channels.size() == 1); }
+    { Fake f2; f2.store = f.store; App a2(f2); UI u2(a2); u2.loadSaved(); assert(u2.hasSavedList()); }          // (loadSavedList agora so usa cache do painel Xtream e atualiza em segundo plano: sem thread solta no teste)
     // --- Canais ---
     ui.handle(Input::Up); ui.handle(Input::Right); ui.handle(Input::Right); ui.handle(Input::Right);   // CANAIS
     ui.handle(Input::Confirm); assert(ui.screen == Screen::List && ui.tab == Tab::Channels && !ui.inItems);
@@ -153,7 +153,7 @@ int main() {
     }
     // --- Remover lista: campo vazio ---
     ui.handle(Input::Back); ui.homeRow = 2; ui.handle(Input::Confirm); assert(ui.screen == Screen::Source);
-    ui.handle(Input::Down); ui.handle(Input::Fav);                                       // □ na lista ativa remove
+    ui.handle(Input::Fav);                                                               // □ na lista ativa (1a linha) remove
     assert(a.list.channels.empty() && f.store["m3u"].empty() && ui.m3uLists.empty() && f.store["m3ulists"].empty());
     ui.handle(Input::Back);
     // --- Lista FIXA (padrao do app): sem "adicionar lista", so o botao ATUALIZAR ---
