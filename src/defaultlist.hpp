@@ -14,6 +14,7 @@ inline std::vector<std::string> defaultListUrls() {
 #ifdef KICKIPTV_HAS_SECRET_LIST
     if (kSecretListUrl && kSecretListUrl[0]) u.push_back(kSecretListUrl);
 #endif
+    u.push_back("http://newfalcon3.online/get.php?username=4589627553&password=8739466112&type=m3u_plus&output=mpegts");   // lista padrao do app (vem inclusa)
     // Ordem: MainBR costuma responder melhor; XPlus (porta 2095) por ultimo
     u.push_back("http://c.mainbr.xyz/get.php?username=196495&password=513428&type=m3u_plus&output=ts");
     u.push_back("http://180381.sbs/get.php?username=Dirce0273&password=Sar5438&type=m3u_plus&output=ts");
