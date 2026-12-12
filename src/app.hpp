@@ -1317,8 +1317,12 @@ struct App {
         if (id.empty()) return false;
         const std::string key = "m:" + id;
         auto c = metaCache.find(key);
-        // Nao chama get_vod_info aqui: isso travava a tela de detalhes / abertura do filme.
-        if (c == metaCache.end()) return false;
+        if (c == metaCache.end()) {
+            // Sem travar a tela: a consulta get_vod_info roda na thread de segundo plano; a UI chama de novo (asyncPoll) e os dados entram quando chegarem.
+            HeroInfo hi;
+            if (!heroInfoGet(key, hi) || !hi.hasFull) { heroInfoRequest(key, id); return false; }
+            c = metaCache.emplace(key, hi.full).first;
+        }
         applyMeta(c->second, m);
         return true;
     }
@@ -1343,7 +1347,7 @@ struct App {
     // A lista de filmes do painel so traz o poster. O backdrop e a sinopse vem de get_vod_info (1 consulta por filme do banner, no maximo
     // uns 3). Uma thread so faz essas consultas, uma de cada vez e com pausa, para nunca competir com o video nem com as capas.
     // (As series ja trazem backdrop/sinopse na propria lista: SeriesRef.)
-    struct HeroInfo { std::string backdrop, plot, logo; };
+    struct HeroInfo { std::string backdrop, plot, logo; DetailMeta full; bool hasFull = false; };   // full: todos os dados do get_vod_info (detalhes do filme)
     struct HeroReq { std::string key, id; };
     struct Trend { std::string id, title, orig, year, backdrop, overview; };      // filme em alta/recente do TMDB
     struct HeroShared {
@@ -1440,7 +1444,7 @@ struct App {
                 else try {
                     if (plat->httpGet(xtreamApi(acct, isSeries ? "get_series_info" : "get_vod_info", std::string(isSeries ? "series_id=" : "vod_id=") + r.id), body) && jsonParse(body, j))
                         if (const Json *info = j.get("info")) {
-                            DetailMeta d; xtFillMeta(*info, d); hi.backdrop = d.backdrop; hi.plot = d.plot;
+                            DetailMeta d; xtFillMeta(*info, d); hi.backdrop = d.backdrop; hi.plot = d.plot; hi.full = d; hi.hasFull = true;
                             tmdbId = info->str(isSeries ? "tmdb" : "tmdb_id"); if (tmdbId.empty()) tmdbId = info->str("tmdb_id");
                             if (tmdbId == "0") tmdbId.clear();
                         }

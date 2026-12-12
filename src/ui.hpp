@@ -678,6 +678,10 @@ struct UI {
             if (catCur[ti] >= n) catCur[ti] = std::max(0, n - 1);
             if (catScroll[ti] > catCur[ti]) catScroll[ti] = catCur[ti];
         }
+        if (screen == Screen::Detail && !detailSeries && !detailMetaDone && !detailUrl.empty()) {     // dados do filme chegaram da thread?
+            Entry e; e.url = detailUrl; DetailMeta m = detailMeta;
+            if (app.movieMeta(e, m)) { detailMeta = m; detailMetaDone = true; addonChg = true; }
+        }
         if (screen != Screen::Home) return addonChg;
         const int v = heroInfoVer_; const size_t n = hero.size();
         heroRebuild(); heroApplyInfo();
@@ -732,6 +736,7 @@ struct UI {
     int detailEpScroll = 0, detailSeaScroll = 0;   // primeiro cartao / aba visivel
     std::vector<int> detailSeasons;
     DetailMeta detailMeta;
+    bool detailMetaDone = false;                          // os dados do painel (sinopse/generos/nota) ja entraram na pagina de detalhes do filme
     // Gancho opcional: preenche sinopse/nota/generos/duracao (ex.: TMDB). Chamado ao abrir a pagina, ja com o que da para tirar do nome.
     std::function<bool(const std::string &title, bool series, DetailMeta &)> metaLookup;
     static const int kDetEps = 5, kDetTabs = 5;    // cartoes e abas visiveis por vez

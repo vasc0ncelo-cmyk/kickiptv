@@ -59,7 +59,7 @@ inline void UI::openMovieDetail(const Entry &e, const std::string &category) {
     detailMeta = DetailMeta();
     detailMeta.year = y; detailMeta.quality = q;
     if (!category.empty() && category != "Sem categoria" && category.size() <= 28) detailMeta.genres.push_back(category);
-    app.movieMeta(e, detailMeta);                                  // sinopse/nota/generos/duracao do painel (se houver)
+    detailMetaDone = app.movieMeta(e, detailMeta);                 // sinopse/nota/generos/duracao do painel (se ainda nao veio, a consulta roda em segundo plano e asyncPoll completa)
     if (detailLogo.empty() && !detailMeta.poster.empty()) detailLogo = detailMeta.poster;   // a lista nao trouxe capa: usa a do addon
     if (metaLookup) metaLookup(detailTitle, false, detailMeta);
     lastBatchKey.clear();
