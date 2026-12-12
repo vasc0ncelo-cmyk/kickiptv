@@ -22,6 +22,7 @@ struct NetOps {
     std::function<bool(const std::string &host, uint16_t port, const std::string &req,
                        std::string &resp, int ms)>
         udp;
+    std::function<bool(const std::string &url, std::string &body)> httpGet;   // GET HTTP curto (usado pelo cliente real de torrent)
 };
 
 inline std::string sha1(const void * /*data*/, size_t /*n*/) { return std::string(20, '\0'); }

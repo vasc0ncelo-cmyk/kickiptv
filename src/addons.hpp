@@ -80,6 +80,7 @@ struct StreamOpt {
     int fileIdx = 0;
     int score = 0;
     bool torrent = false;
+    std::string hdrs;       // cabecalhos HTTP que o link exige (vazio = nenhum)
 };
 
 struct Info {
