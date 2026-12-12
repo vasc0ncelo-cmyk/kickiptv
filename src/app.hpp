@@ -71,6 +71,8 @@ struct Platform {
         if (!httpGet(url, body)) return false;
         return sink(body.data(), body.size());
     }
+    virtual std::string readLocalFile(const std::string & /*path*/, size_t /*maxBytes*/) { return ""; }   // arquivo local (listas colocadas por FTP)
+    virtual bool localFileExists(const std::string & /*path*/) { return false; }
     virtual bool wasCancelled() { return false; }   // o ultimo httpStream foi cancelado pelo usuario?
     virtual void play(const std::string &url, const std::string &title) = 0;
     virtual void playAt(const std::string &url, const std::string &title, long long /*startSec*/) { play(url, title); }   // comeca no minuto indicado
@@ -263,6 +265,8 @@ struct App {
     // Painel Xtream (user+pass): so categorias. Link comum: M3U (testes).
     // Cache local das categorias + 3 tentativas rapidas (timeout HTTP 12s).
     bool loadM3U(const std::string &url, bool useCache = false) {
+        const bool isFile = url.compare(0, 7, "file://") == 0;          // lista local (colocada por FTP): sem painel Xtream e sem copia salva (le o arquivo sempre)
+        if (isFile) useCache = false;
         noteAccount(url);
         // Cache hit: categorias NA HORA. Atualiza o painel em segundo plano (nao trava).
         if (useCache) {
@@ -275,7 +279,7 @@ struct App {
                 return true;
             }
         }
-        {
+        if (!isFile) {
             XtreamAcct acct; Playlist xp; std::string msg;
             say("Carregando categorias...");
             pf.busy("Carregando categorias...");

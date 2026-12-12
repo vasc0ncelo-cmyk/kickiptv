@@ -869,6 +869,22 @@ struct Ps4Platform : Platform {
     std::string lastBodyHead() override { std::lock_guard<std::mutex> l(headMu_); return head_; }
     // Entrega em pedacos para a thread principal (que continua desenhando; O cancela mesmo se o servidor demorar a responder).
     bool httpStream(const std::string &url, const std::function<bool(const char *, size_t)> &sink0) override {
+        if (url.compare(0, 7, "file://") == 0) {                      // lista local (FTP): le o arquivo em pedacos, sem rede
+            cancelled = false;
+            int fd = sceKernelOpen(url.c_str() + 7, 0, 0);
+            if (fd < 0) return false;
+            static char fbuf[64 * 1024]; size_t total = 0; bool ok = true;
+            for (;;) {
+                long n = (long)sceKernelRead(fd, fbuf, sizeof fbuf);
+                if (n < 0) { ok = false; break; }
+                if (n == 0) break;
+                if (!sink0(fbuf, (size_t)n)) { ok = false; break; }
+                total += (size_t)n;
+                if ((total & 0xFFFFF) < (size_t)n && progressTick && progressTick()) { cancelled = true; ok = false; break; }
+            }
+            sceKernelClose(fd);
+            return ok;
+        }
         cancelled = false; m3uRetry = 0;
         g_m3uTag = g_safeM3U ? "m3u-s-" : "m3u-t-";
         trace(g_safeM3U ? "m3u-sync-inicio" : "m3u-inicio");
@@ -941,6 +957,26 @@ struct Ps4Platform : Platform {
         sceKernelClose(fd);
         while (!out.empty() && (out.back() == '\n' || out.back() == '\r' || out.back() == ' ')) out.pop_back();
         return out;
+    }
+    std::string readLocalFile(const std::string &path, size_t maxBytes) override {
+        int fd = sceKernelOpen(path.c_str(), 0, 0);
+        if (fd < 0) return "";
+        std::string out; char buf[1024];
+        for (;;) {
+            long n = (long)sceKernelRead(fd, buf, sizeof buf);
+            if (n <= 0) break;
+            out.append(buf, (size_t)n);
+            if (out.size() >= maxBytes) break;
+        }
+        sceKernelClose(fd);
+        return out;
+    }
+    bool localFileExists(const std::string &path) override {
+        int fd = sceKernelOpen(path.c_str(), 0, 0);
+        if (fd < 0) return false;
+        char c; const long n = (long)sceKernelRead(fd, &c, 1);
+        sceKernelClose(fd);
+        return n > 0;
     }
     void saveSetting(const std::string &k, const std::string &v) override {
         FILE *f = fopen(settingPath(k).c_str(), "wb");
@@ -4437,6 +4473,17 @@ int main() {
     }
     trace("intro-ok");
     ui.showDonateSplash();                    // antes de qualquer coisa: popup com o QR Code de doacao (X vermelho / O fecha)
+    if (ui.donateSplash) {                    // popup BLOQUEANTE: le o controle 60x por segundo ate fechar (antes o toque rapido se perdia durante o carregamento)
+        presentMenu();
+        for (int i = 0; ui.donateSplash && !g_quitting; i++) {
+            if (sysWantsStop()) { g_quitting = true; break; }
+            pin.poll();
+            if (pin.take() & (B_CROSS | B_CIRCLE | B_OPTIONS | B_TOUCH | B_SQUARE | B_TRIANGLE)) ui.donateSplash = false;
+            if (i % 180 == 179) presentMenu();                      // redesenha de vez em quando (o sistema pode ter coberto a tela)
+            sceKernelUsleep(16000);
+        }
+        presentMenu();                        // tira o popup da tela
+    }
     pf.progressTick = [&]() -> bool {         // durante o download da lista: redesenha o status e deixa cancelar com O
         if (sysWantsStop()) { g_quitting = true; return true; }      // PS: para o download da lista agora
         presentMenu();

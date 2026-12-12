@@ -762,8 +762,51 @@ struct UI {
             if (m3uUrl.empty() && !d.empty()) m3uUrl = d.front();
             saveLists(); app.pf.saveSetting("m3useed", "1");
         }
+        if (defaultUrl.empty()) scanFtpLists(true);        // listas colocadas por FTP em /data/kickiptv_listas/
     }
     static constexpr size_t kMaxLists = 8;
+    // ---- Listas por FTP: /data/kickiptv_listas/ (ou direto em /data) com lista1..lista8 .txt (link ou "servidor usuario senha") e .m3u/.m3u8 (arquivo da lista) ----
+    static std::string ftpNormalize(std::string url) {
+        size_t a = url.find_first_not_of(" \t\r\n"), b = url.find_last_not_of(" \t\r\n");
+        url = a == std::string::npos ? "" : url.substr(a, b - a + 1);
+        if (url.empty()) return url;
+        std::vector<std::string> tk; std::string cur;
+        for (char c : url) { if (c == ' ' || c == '|' || c == '\t') { if (!cur.empty()) { tk.push_back(cur); cur.clear(); } } else cur += c; }
+        if (!cur.empty()) tk.push_back(cur);
+        if (tk.size() == 3 && url.find("get.php") == std::string::npos) {
+            std::string host = tk[0];
+            if (host.compare(0, 7, "http://") != 0 && host.compare(0, 8, "https://") != 0) host = "http://" + host;
+            while (!host.empty() && host.back() == '/') host.pop_back();
+            return host + "/get.php?username=" + tk[1] + "&password=" + tk[2] + "&type=m3u_plus&output=ts";
+        }
+        if (url.compare(0, 7, "http://") != 0 && url.compare(0, 8, "https://") != 0) url = "http://" + url;
+        return url;
+    }
+    // true = entrou alguma lista nova. 'choose' = se nao ha lista escolhida, escolhe a primeira encontrada.
+    bool scanFtpLists(bool choose) {
+        static const char *dirs[] = {"/data/kickiptv_listas/", "/data/"};
+        bool added = false;
+        for (const char *d : dirs) for (int i = 1; i <= 8; i++) {
+            const std::string base = std::string(d) + "lista" + std::to_string(i);
+            std::string url;
+            const std::string txt = app.pf.readLocalFile(base + ".txt", 4096);
+            if (!txt.empty()) {
+                size_t e = txt.find_first_of("\r\n");                       // 1a linha nao vazia
+                std::string ln = txt;
+                size_t st = 0; while (st < ln.size() && (ln[st] == '\r' || ln[st] == '\n' || ln[st] == ' ' || ln[st] == '\t')) st++;
+                ln = ln.substr(st); e = ln.find_first_of("\r\n"); if (e != std::string::npos) ln.resize(e);
+                url = ftpNormalize(ln);
+            } else if (app.pf.localFileExists(base + ".m3u")) url = "file://" + base + ".m3u";
+            else if (app.pf.localFileExists(base + ".m3u8")) url = "file://" + base + ".m3u8";
+            if (url.empty()) continue;
+            bool have = false; for (auto &u : m3uLists) if (u == url) have = true;
+            if (have) continue;
+            addSavedList(url, false); added = true;
+            if (choose && m3uUrl.empty()) { m3uUrl = url; app.pf.saveSetting("m3u", url); }
+        }
+        if (added) saveLists();
+        return added;
+    }
     void saveLists() { std::string s; for (auto &u : m3uLists) s += u + "\n"; app.pf.saveSetting("m3ulists", s); }
     void addSavedList(const std::string &url, bool save = true) {
         if (url.empty() || url.find_first_of("\r\n") != std::string::npos) return;
@@ -778,7 +821,13 @@ struct UI {
     }
     bool listLocked() const { return !defaultUrl.empty(); }
     bool hasSavedList() const { return !m3uUrl.empty(); }
+    static bool isFileList(const std::string &u) { return u.compare(0, 7, "file://") == 0; }
+    void loadFileList(const std::string &url) {                      // lista M3U que esta num arquivo local (FTP): le na hora, sem rede
+        m3uUrl = url; app.pf.saveSetting("m3u", url);
+        if (app.loadM3U(url)) resetBrowse(); else app.say("Nao consegui ler o arquivo da lista (confira se ele esta em /data/kickiptv_listas/)");
+    }
     void loadSavedList() {
+        if (isFileList(m3uUrl)) { loadFileList(m3uUrl); return; }
         // NUNCA trava a UI na rede. Cache na hora; painel em segundo plano.
         std::vector<std::string> urls;
         if (!m3uUrl.empty()) urls.push_back(m3uUrl);
@@ -1500,6 +1549,7 @@ struct UI {
         uiText(r, tx, cy + 190, "Fazer tudo sozinho dá muito trabalho.", TEXT, 26);
         uiText(r, tx, cy + 232, "Sua doação ajuda no desenvolvimento do app.", TEXT, 26);
         uiText(r, tx, cy + 274, "Aponte a câmera do celular para o QR Code. Obrigado!", SOFT, 22);
+        uiHeavy(r, tx, cy + ch - 110, "Aperte X ou O para fechar", 0xFFFFFFFF, 28);
         uiText(r, tx, cy + 340, uiFit(r, donateUrl, 24, cx + cw - 40 - tx), GREEN, 24, true);
         const int bw = 120, bh = 56, bx2 = cx + cw - 30 - bw, by2 = cy + 28;      // botao vermelho com X
         r.roundRect(bx2, by2, bw, bh, 16, RED);
@@ -1564,6 +1614,7 @@ private:
     // Botao ATUALIZAR: baixa a lista de novo (painel Xtream: reconecta e atualiza as categorias).
     void requestReload() {
         if (m3uUrl.empty()) { app.say("Nenhuma lista configurada neste app"); return; }
+        if (isFileList(m3uUrl)) { loadFileList(m3uUrl); return; }
         // Flag obrigatorio (test_ui): a plataforma ve reloadRequested e chama startBackgroundReload.
         reloadRequested = true;
         heroLocked_ = false; heroSig.clear();
@@ -1590,7 +1641,7 @@ private:
         case Input::Confirm:
             if (homeRow == 0) heroOpen();
             else if (homeRow == 1) openTab(tileTab(homeCol));
-            else if (homeRow == 2) { screen = Screen::Source; srcCur = 1; srcScroll = 0; addingList = false; }
+            else if (homeRow == 2) { scanFtpLists(false); screen = Screen::Source; srcCur = 1; srcScroll = 0; addingList = false; }
             else if (homeCol3 == 1 && hasDonate()) screen = Screen::Donate;
             else { screen = Screen::Help; helpScroll = 0; }
             break;
@@ -1623,6 +1674,7 @@ private:
     }
     void handleSource(Input in) {
         if (textKind == 0) addingList = false;
+        scanFtpLists(false);                                     // lista nova colocada por FTP aparece sem reabrir o app
         auto rows = srcRows();
         if (srcCur < 0 || srcCur >= (int)rows.size() || rows[srcCur].kind == 0) {
             srcCur = 0;
@@ -1643,8 +1695,8 @@ private:
         case 2:
             if (r.idx >= 0 && r.idx < (int)m3uLists.size()) {
                 m3uUrl = m3uLists[r.idx]; app.pf.saveSetting("m3u", m3uUrl);
-                requestReload();
                 app.say("Lista escolhida - carregando...");
+                requestReload();
             }
             break;
         case 3: addingList = true; requestM3U(); break;
