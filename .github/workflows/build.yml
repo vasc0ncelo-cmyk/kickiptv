@@ -85,6 +85,7 @@ jobs:
           run_test tests/test_detail.cpp src/m3u.cpp
           run_test tests/test_xtream.cpp -pthread src/m3u.cpp
           run_test tests/test_json.cpp
+          run_test tests/test_thrprio.cpp -pthread
           run_test tests/test_qrcode.cpp
           run_test tests/test_livebuf.cpp
           run_test tests/test_hero.cpp src/m3u.cpp
