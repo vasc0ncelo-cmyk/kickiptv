@@ -577,6 +577,7 @@ struct App {
             if (pfTh_.joinable()) pfTh_.detach();
             say("Catalogo grande: " + summaryXt() + "  |  o resto abre por categoria");
             pfs_.reset();
+            if (!itemsFromCache_) saveItemsCache();
             return true;
         }
         Category &c = cv[it.idx];
@@ -592,6 +593,7 @@ struct App {
     // (campos separados por TAB): canais/filmes = nome, logo, url, added, nota | series = nome, id, capa, backdrop, sinopse (cortada).
     bool itemsFromCache_ = false;
     static constexpr size_t kItemsCacheMax = 40u << 20;      // maior que isso: nao grava (memoria do PS4)
+    static constexpr long long kItemsBundled = 1;            // "hora" 1 = catalogo embutido no PKG (tools/mkcatalog.cpp)
     static constexpr long kItemsCacheAgeSec = 24 * 3600;     // copia mais velha que 1 dia e ignorada (baixa de novo)
     static void icField(std::string &o, const std::string &v, size_t cap = 0) {
         size_t n = cap && v.size() > cap ? cap : v.size();
@@ -642,7 +644,7 @@ struct App {
         if (p2 == std::string::npos) return false;
         if (blob.compare(4, p1 - 4, xtCatCacheKey(xt.acct)) != 0) return false;
         const long long when = atoll(blob.c_str() + p1 + 1), now = (long long)time(nullptr);
-        if (when <= 0 || now - when > kItemsCacheAgeSec || when - now > 86400) return false;
+        if (when != kItemsBundled && (when <= 0 || now - when > kItemsCacheAgeSec || when - now > 86400)) return false;   // when == 1: catalogo que vem DENTRO do app (gerado no build): vale sempre
         std::map<std::string, int> idx[3];                     // id da categoria -> posicao (0 canais, 1 filmes, 2 series)
         for (size_t i = 0; i < list.channelCats.size(); i++) idx[0][list.channelCats[i].id] = (int)i;
         for (size_t i = 0; i < list.movieCats.size(); i++) idx[1][list.movieCats[i].id] = (int)i;

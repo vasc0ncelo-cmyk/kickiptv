@@ -1021,6 +1021,9 @@ struct Ps4Platform : Platform {
     std::string loadBlob(const std::string &name, size_t maxBytes) override {
         const std::string p = "/data/kickiptv_" + name + ".dat";
         int fd = sceKernelOpen(p.c_str(), 0, 0);
+        // Sem copia em /data (1a abertura depois de instalar): usa o catalogo que vem DENTRO do PKG (/app0/assets, gerado no build).
+        // Arquivo vazio em /data = "apagado de proposito" (ATUALIZAR): nao cai no embutido.
+        if (fd < 0 && (name == "xtcats" || name == "xtitems")) { const std::string ap = "/app0/assets/kickiptv_" + name + ".dat"; fd = sceKernelOpen(ap.c_str(), 0, 0); }
         if (fd < 0) return "";
         std::string out; std::vector<char> bufv(256 * 1024); char *buf = bufv.data();
         for (;;) {
