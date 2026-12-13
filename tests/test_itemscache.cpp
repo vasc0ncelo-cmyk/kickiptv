@@ -64,6 +64,16 @@ int main() {
         for (auto &m : z.busyMsgs) { if (m.find("Carregando categorias ") != 0) continue; int v = atoi(m.c_str() + 22); if (v < last) mono = false; last = v; }
         assert(mono && last == 6 && z.busyMsgs.back().find("prontas: 6/6") != std::string::npos);
     }
+    {   // abrir so UMA categoria: pede category_id=, nunca o catalogo todo, e a UI so redesenha (thread de rede)
+        BlobFake z;
+        App c(z);
+        assert(c.loadM3U(url));
+        assert(z.count("_streams") == 0);                  // abrir a lista nao baixa catalogo nenhum
+        assert(c.ensureCategory(Tab::Movies, 0));
+        assert(z.count("get_vod_streams") == 1 && z.count("category_id=") >= 1);
+        assert(c.list.movieCats[0].loaded && !c.list.movieCats[0].items.empty());
+        assert(c.list.movieCats[1].unloaded());
+    }
     std::cout << "OK\n";
     return 0;
 }
