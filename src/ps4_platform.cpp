@@ -738,27 +738,7 @@ static void *kickMpvOpen(void * /*ud*/, const char *url0, uint64_t *size_out) {
     s->size = total;
     if (size_out) *size_out = total;
     s->cache = std::move(tip); s->cacheOff = 0;
-    if (st == 206 && total >= (24ull << 20)) {                       // arquivo grande e com Range: ja busca o final em paralelo
-        auto tp = std::make_shared<TailPre>();
-        tp->off = total - (8ull << 20); tp->state = 1;
-        s->tail = tp;
-        const std::string turl = s->url; const uint64_t tot = total;
-        try {
-            std::thread([tp, turl, tot] {
-                NetClient::Session ts; ts.recvSec = 30; bool ok = false;
-                try {
-                    if (g_net.openSession(ts, turl) && !tp->cancel.load()) {
-                        int tst = 0; uint64_t tt = 0;
-                        ok = g_net.getRange(ts, turl, tp->off, tot - 1, tp->data, tst, &tt) && tst == 206 && tp->data.size() == (size_t)(tot - tp->off);
-                    }
-                    g_net.closeSession(ts);
-                } catch (...) { ok = false; }
-                if (!ok) std::string().swap(tp->data);
-                tp->state = ok ? 2 : 3;
-            }).detach();
-            trace("mpv-final-em-paralelo");
-        } catch (...) { tp->state = 3; }
-    }
+    // (sem conexao extra em paralelo: painel que limita a 1 conexao por usuario travava a leitura principal por ~15 s)
     trace("mpv-stream-aberto");
     return s;
 }
@@ -810,7 +790,7 @@ static int64_t kickMpvRead(void *cookie, uint64_t offset, char *buf, uint64_t n)
         std::string body; int st = 0; uint64_t total = 0; bool ok = false;
         for (int attempt = 0; attempt < 3 && !ok; attempt++) {
             body.clear(); st = 0; total = 0;
-            if (g_net.getRange(s->sess, s->url, offset, offset + (offset > 0 ? 2 * kMpvChunk : kMpvChunk) - 1, body, st, &total) && (st == 206 || st == 416 || (st == 200 && offset == 0))) { ok = true; break; }
+            if (g_net.getRange(s->sess, s->url, offset, offset + kMpvChunk - 1, body, st, &total) && (st == 206 || st == 416 || (st == 200 && offset == 0))) { ok = true; break; }
             g_net.closeSession(s->sess); s->opened = false;
             if (!g_net.openSession(s->sess, s->url)) return -1;
             s->opened = true;

@@ -915,6 +915,34 @@ bool play(const std::string &url, bool live, long long startSec) {
         return false;
     }
 
+    // Video maior que Full HD (4K/UHD, ate 3840x2160 HEVC 10 bits): cada quadro tem ~24 MB e o decoder segura dezenas deles. No PS4 isso
+    // acaba a memoria (std::bad_alloc) e o app FECHA. Antes de decodificar, recusa com mensagem clara em vez de cair.
+    if (!live) {
+        std::lock_guard<std::mutex> lk(g_mx);
+        int64_t tc = 0, maxH = 0, maxW = 0;
+        if (g_mpv && mpv_get_property(g_mpv, "track-list/count", MPV_FORMAT_INT64, &tc) >= 0) {
+            for (int64_t t = 0; t < tc && t < 32; t++) {
+                char k[64]; snprintf(k, sizeof k, "track-list/%d/type", (int)t);
+                std::string ty = propStr(k);
+                if (ty != "video") continue;
+                int64_t h = 0, w = 0;
+                snprintf(k, sizeof k, "track-list/%d/demux-h", (int)t); mpv_get_property(g_mpv, k, MPV_FORMAT_INT64, &h);
+                snprintf(k, sizeof k, "track-list/%d/demux-w", (int)t); mpv_get_property(g_mpv, k, MPV_FORMAT_INT64, &w);
+                if (h > maxH) maxH = h;
+                if (w > maxW) maxW = w;
+            }
+        }
+        if (maxH > 1200 || maxW > 2200) {
+            char b[160]; snprintf(b, sizeof b, "[kick-hq] video %dx%d grande demais para a memoria do PS4: recusado", (int)maxW, (int)maxH); logBoth(b);
+            g_open = false;
+            guardClear();
+            { const std::string em = "Video 4K/UHD (" + std::to_string((int)maxW) + "x" + std::to_string((int)maxH) + ") nao cabe na memoria do PS4. Escolha a versao 1080p/HD."; setErr(em.c_str()); }
+            const char *stopc[] = {"stop", nullptr};
+            mpv_command(g_mpv, stopc);
+            return false;
+        }
+    }
+
     g_open = true;
     g_paused = false;
     g_buffering = false;
