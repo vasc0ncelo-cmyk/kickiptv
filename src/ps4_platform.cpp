@@ -185,7 +185,10 @@ struct NetClient {
         // Servidor que nao responde (ex.: TMDB fora do ar): uma consulta de fundo trava a fila de rede ate o timeout (12 s) e o que o usuario
         // pediu (categoria, video) esperava junto. Segundo plano: timeout curto e, apos uma falha lenta, pula esse servidor por 2 min.
         std::string deadKey;
-        if (isBgThread()) {
+        // O PAINEL IPTV (player_api.php) fica de fora: login/categorias/catalogo sao o que o usuario espera. Paineis costumam demorar varios
+        // segundos na 1a resposta; cortar em 4 s e marcar o painel como "morto" por 2 min deixava as categorias lentas ou sem carregar.
+        const bool isPanel = url.find("player_api.php") != std::string::npos;
+        if (isBgThread() && !isPanel) {
             size_t ha = url.find("://"); ha = ha == std::string::npos ? 0 : ha + 3; size_t he = url.find_first_of("/?:", ha);
             deadKey = url.substr(ha, he == std::string::npos ? std::string::npos : he - ha);
             {
@@ -196,7 +199,14 @@ struct NetClient {
             if (timeoutSec > 4) timeoutSec = 4;
         }
         const auto t0 = std::chrono::steady_clock::now();
-        std::lock_guard<std::recursive_mutex> httpLk(httpMx);
+        std::unique_lock<std::recursive_mutex> httpLk(httpMx);
+        // Segundo plano que ja estava na fila do mutex quando o usuario pediu algo: devolve a vez (o mutex nao e justo e a categoria
+        // escolhida esperava varios downloads do catalogo).
+        for (int k = 0; isBgThread() && k < 50 && fgBusy().load() > 0; k++) {
+            httpLk.unlock();
+            std::this_thread::sleep_for(std::chrono::milliseconds(40));
+            httpLk.lock();
+        }
         const auto t1 = std::chrono::steady_clock::now();
         const bool ok = getImpl(url, body, status, maxBytes, userAgent, referer, timeoutSec);
         const auto t2 = std::chrono::steady_clock::now();
@@ -999,6 +1009,12 @@ struct Ps4Platform : Platform {
             r.isEpisode = e.isEpisode; r.pos = e.positionSec; r.dur = e.durationSec;
             out.push_back(std::move(r));
         }
+    }
+    void watchRemove(const std::string &id, const std::string &series) override {     // quadrado em "Assistido recentemente"
+        auto &wp = kick::WatchProgress::Instance();
+        if (!series.empty()) { for (const auto &e : wp.List(500)) if (e.series == series) wp.Clear(e.id); }
+        if (!id.empty()) wp.Clear(id);
+        wp.Flush();
     }
     void requestText(const std::string &) override { kbdRequested = true; }
     // dados guardados em /data (lista M3U, ultimo streamer). Leitura via libkernel (o app nao usa fread).
@@ -5505,19 +5521,10 @@ int main() {
                 hls = app.resolveKickHls(slug, &err);
             }
             if (hls.empty()) {
-                app.say("Reconexao falhou: " + (err.empty() ? "sem stream" : err));
-                player.failed = true;
-                player.log.clear();
-                player.log.push_back("Reconexao @" + slug + " falhou: " + err);
-                player.log.push_back("Aperte O e tente assistir de novo.");
-                mode = Mode::Play; // mostra erro no cartao
-                // força tela de erro minima
-                for (int i = 0; i < 60; i++) {
-                    presentWait();
-                    sceKernelUsleep(100000);
-                    pin.poll();
-                    if (pin.take() & (B_CIRCLE | B_CROSS)) break;
-                }
+                app.say("Nao foi possivel reconectar @" + slug + ": " + (err.empty() ? std::string("sem stream") : err));
+                trace(("kick-reconexao-falhou " + err).c_str());
+                player.failed = false;
+                // sem tela de erro: volta direto ao menu (o motivo fica na barra de status)
                 mode = Mode::Menu; dirty = true; continue;
             }
             pf.pendingPlayUrl = hls;
@@ -5574,13 +5581,12 @@ int main() {
             if (player.cancelled) { player.cancelled = false; mode = Mode::Menu; dirty = true; trace("player-cancelado"); continue; }
             trace(player.failed ? "player-falhou" : "player-aberto");
             if (player.failed) {
-                // mostra o erro e VOLTA ao menu (nao fica em Play com handle invalido)
-                for (int i = 0; i < 1200; i++) {          // fica ate apertar O (ate 2 min) para dar tempo de ler/fotografar o erro
-                    presentWait();
-                    sceKernelUsleep(100000);
-                    pin.poll();
-                    if (pin.take() & (B_CIRCLE | B_CROSS)) break;
-                }
+                // SEM tela de erro: volta direto ao menu e deixa o motivo na barra de status (o log completo vai para /data/kickiptv.log)
+                std::string why;
+                for (size_t i = player.log.size(); i-- > 0;) { if (player.log[i].compare(0, 4, "ERRO") == 0) { why = player.log[i]; break; } }
+                if (why.empty() && !player.log.empty()) why = player.log.back();
+                for (const std::string &l : player.log) trace(("abrir-log " + l).c_str());
+                app.say("Nao foi possivel abrir: " + (why.empty() ? std::string("sem resposta do servidor") : why));
                 player.stop();
                 autoMode = false;
                 mode = Mode::Menu;

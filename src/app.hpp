@@ -79,6 +79,7 @@ struct Platform {
     virtual void playAt(const std::string &url, const std::string &title, long long /*startSec*/) { play(url, title); }   // comeca no minuto indicado
     virtual void watchBegin(const WatchRec & /*meta*/) {}                    // avisa o que vai tocar (para gravar o historico); chamar ANTES de play/playAt
     virtual void watchList(std::vector<WatchRec> & /*out*/) {}               // historico, do mais recente para o mais antigo
+    virtual void watchRemove(const std::string & /*id*/, const std::string & /*series*/) {}   // apaga do historico: o filme (id) ou TODOS os episodios da serie
     // Opcional: lista de episodios da temporada (para L1/R1 pular no player). Padrao: limpa.
     virtual void setEpisodeList(const std::vector<std::string> & /*urls*/,
                                 const std::vector<std::string> & /*titles*/, int /*index*/) {}

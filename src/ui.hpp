@@ -1428,7 +1428,7 @@ struct UI {
     void handle(Input in) { handleImpl(in); }
     void handleImpl(Input in) {
         if (donateSplash) { if (in == Input::Back || in == Input::Confirm) donateSplash = false; return; }      // aviso de doacao (popup): X ou O fecha; o resto espera
-        if (in == Input::Fav) { if (screen == Screen::Kick) kickToggleFav(); else if (screen == Screen::Source) sourceRemove(); return; }
+        if (in == Input::Fav) { if (screen == Screen::Kick) kickToggleFav(); else if (screen == Screen::Source) sourceRemove(); else if (screen == Screen::List) recentRemove(); return; }
         if (screen == Screen::Detail) { handleDetail(in); return; }
         if (screen == Screen::Donate) { if (in == Input::Back || in == Input::Confirm) screen = Screen::Home; return; }
         if (screen == Screen::Source) { handleSource(in); return; }
@@ -2238,6 +2238,7 @@ private:
         else if (screen == Screen::Source) hints = {{"X", "Selecionar"}, {"[]", "Remover"}, {"O", "Voltar"}};
         else if (screen == Screen::Home) hints = {{"D-pad", "Navegar"}, {"X", "Selecionar"}};
         else if (browsable(tab) && !inItems) hints = {{"L1/R1", "Abas"}, {"X", "Abrir"}, {"O", "Início"}};
+        else if (browsable(tab) && inItems && !searching() && level == 0 && curCat() && curCat()->recent) hints = {{"X", "Continuar"}, {"[]", "Remover"}, {"O", "Categorias"}};
         else if (browsable(tab)) hints = {{"X", "Selecionar"}, {"O", searching() ? "Limpar busca" : "Categorias"}};
         else if (screen == Screen::Kick) hints = kickInChips ? std::vector<std::pair<std::string, std::string>>{{"X", "Abrir"}, {"O", "Início"}} : std::vector<std::pair<std::string, std::string>>{{"X", "Assistir"}, {"[]", "Favoritar"}, {"O", "Início"}};
         else hints = {{"L1/R1", "Abas"}, {"X", "Selecionar"}, {"O", "Voltar"}};
@@ -2269,6 +2270,28 @@ public:
     void playSeriesEpisode(int epIndex, long long startSec = 0);
     bool resumeEpisode(long long startSec);          // serie aberta por "Assistido recentemente": toca o episodio salvo (false = nao achou)
     // Toca o item de "Assistido recentemente" no minuto salvo (serie: abre a serie so para ter a lista de episodios do proximo/anterior).
+    // Quadrado em "Assistido recentemente": tira o filme (ou a serie inteira) do historico.
+    void recentRemove() {
+        if (!inItems || searching() || level != 0 || (tab != Tab::Movies && tab != Tab::Series)) return;
+        const Category *cat = curCat();
+        if (!cat || !cat->recent) return;
+        const int t = (int)tab, c = cursor[t];
+        if (tab == Tab::Movies) {
+            if (c < 0 || c >= (int)recMovies.size()) return;
+            app.pf.watchRemove(recMovies[c].id, "");
+        } else {
+            if (c < 0 || c >= (int)cat->series.size()) return;
+            const std::string nm = cat->series[c];
+            auto it = recSeries.find(nm);
+            app.pf.watchRemove(it != recSeries.end() ? it->second.id : std::string(), nm);
+        }
+        recSig.clear();
+        refreshRecents();
+        const Category *nc = curCat();
+        if (!nc || !nc->recent) { inItems = false; cursor[t] = scroll[t] = 0; }
+        else { const int n = itemCount(); if (cursor[t] >= n) cursor[t] = std::max(0, n - 1); if (scroll[t] > cursor[t]) scroll[t] = cursor[t]; }
+        app.say("Removido de \"Assistido recentemente\"");
+    }
     void playRecent(int c) {
         const Category *cat = curCat();
         if (!cat) return;
