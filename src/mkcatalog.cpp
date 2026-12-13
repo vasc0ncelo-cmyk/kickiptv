@@ -8,17 +8,20 @@
 #include <iostream>
 #include <sys/stat.h>
 
+static int g_fails = 0;
 struct CurlPlatform : Platform {
     std::string dir; std::map<std::string, std::string> settings;
     int lastSt = 0;
     bool httpGet(const std::string &url, std::string &body) override {
         body.clear(); lastSt = 0;
         for (char c : url) if (c == '\'' || c == '\n' || c == '\r') return false;
-        const std::string cmd = "curl -sS -f -L --max-time 120 --retry 3 --retry-delay 2 -A 'VLC/3.0.20 LibVLC/3.0.20' '" + url + "' 2>/dev/null";
+        const char *ua = getenv("MKCAT_UA"); std::string uas = ua && *ua ? ua : "VLC/3.0.20 LibVLC/3.0.20";
+        for (char &c : uas) if (c == '\'') c = ' ';
+        const std::string cmd = "curl -sS -f -L --max-time 180 --retry 4 --retry-delay 3 --retry-all-errors -A '" + uas + "' '" + url + "' 2>/dev/null";
         FILE *f = popen(cmd.c_str(), "r"); if (!f) return false;
         char buf[65536]; size_t n; while ((n = fread(buf, 1, sizeof buf, f)) > 0) body.append(buf, n);
         const int rc = pclose(f);
-        if (rc != 0) { lastSt = 500; return false; }
+        if (rc != 0) { lastSt = 500; if (++g_fails <= 5) std::cerr << "curl falhou rc=" << rc << " em " << url.substr(0, url.find('?')) << "\n"; return false; }
         lastSt = 200; return true;
     }
     int lastHttpStatus() override { return lastSt; }
