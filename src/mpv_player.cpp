@@ -717,16 +717,16 @@ bool boot() {
     // Colchao maior na frente, pouco para tras (memoria do PS4 e curta).
     // Pausa so quando o cache zera de verdade e retoma com folga (menos engasgo curto).
     mpv_set_option_string(g_mpv, "cache", "yes");
-    mpv_set_option_string(g_mpv, "demuxer-max-bytes", "48MiB");
+    mpv_set_option_string(g_mpv, "demuxer-max-bytes", "16MiB");
     mpv_set_option_string(g_mpv, "demuxer-max-back-bytes", "6MiB");
-    mpv_set_option_string(g_mpv, "demuxer-readahead-secs", "8");
-    mpv_set_option_string(g_mpv, "cache-secs", "8");
-    mpv_set_option_string(g_mpv, "stream-buffer-size", "2MiB");
+    mpv_set_option_string(g_mpv, "demuxer-readahead-secs", "6");
+    mpv_set_option_string(g_mpv, "cache-secs", "6");
+    mpv_set_option_string(g_mpv, "stream-buffer-size", "1MiB");
     mpv_set_option_string(g_mpv, "cache-pause", "yes");
     mpv_set_option_string(g_mpv, "cache-pause-initial", "no");
     mpv_set_option_string(g_mpv, "cache-pause-wait", "2");
     mpv_set_option_string(g_mpv, "network-timeout", "12");
-    mpv_set_option_string(g_mpv, "force-seekable", "yes");
+    mpv_set_option_string(g_mpv, "force-seekable", "no");  // nao sonda o fim do arquivo na abertura (mais rapido)
     // ---- AUDIO ----
     mpv_set_option_string(g_mpv, "audio-channels", "stereo");
     mpv_set_option_string(g_mpv, "audio-samplerate", "48000");     // o mesmo formato que o teste do SDL abriu (s16 estereo 48 kHz)

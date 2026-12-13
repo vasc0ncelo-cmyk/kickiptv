@@ -680,6 +680,7 @@ struct App {
     }
     void invalidateItemsCache() { try { pf.saveBlob("xtitems", ""); } catch (...) {} }
     void saveItemsCache() {
+        return; // desligado: sem copia local do catalogo (xtitems)
         if (!xt.active || !xt.acct.valid()) return;
         try {
             std::string o = "XI1\n" + xtCatCacheKey(xt.acct) + "\n" + std::to_string((long long)time(nullptr)) + "\n";
@@ -714,6 +715,8 @@ struct App {
     }
     // Poe o catalogo da copia local na fila do prefetch (uma thread le o arquivo; a principal monta a lista em fatias). true = iniciou.
     bool startItemsCache() {
+        return false; // desligado: sem leitura de copia local (xtitems)
+
 
         if (!xt.active || list.channelCats.size() + list.movieCats.size() + list.seriesCats.size() == 0) return false;
         if (pf.localFileExists("/data/kickiptv_sem_copia")) { if (xtLog) xtLog("catalogo-copia-ignorada: /data/kickiptv_sem_copia"); return false; }    // arquivo vazio = sempre baixa o catalogo da rede

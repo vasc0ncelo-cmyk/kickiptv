@@ -608,7 +608,7 @@ static bool kickLooksLikeHtml(const std::string &b) {
 }
 static const uint64_t kMpvChunk = 2 * 1024 * 1024;     // (legado)
 // O painel demora ~3 s para responder CADA pedido (o tempo quase nao depende do tamanho): poucos pedidos GRANDES abrem o video bem mais rapido.
-static const uint64_t kMpvFirst = 1ull << 20;           // 1o pedido pequeno: 1o quadro mais rapido (antes 6 MiB demorava dezenas de s)
+static const uint64_t kMpvFirst = 512ull << 10;         // 512 KiB: 1o quadro o mais rapido possivel
 static const uint64_t kMpvSeq = 12ull << 20;            // leitura em sequencia
 static const uint64_t kMpvSeek = 6ull << 20;            // depois de um salto (usuario avancou/voltou)
 static const uint64_t kMpvTailWin = 12ull << 20;        // perto do fim do arquivo (indice "moov" do MP4): baixa ate o fim num pedido so
@@ -4336,7 +4336,7 @@ int main() {
     app.heroInfoEnabled = true;
     app.tmdbKey = tmdbKey();
     app.xtLog = [](const std::string &m) { trace(m.c_str()); };         // diagnostico: tempo de cada categoria / conexao ao painel
-    app.prefetch = true;                       // categorias na hora; itens do catalogo em 2o plano (abrir categoria ja vem cheia)
+    app.prefetch = false;                      // so categorias no login (mensagem Carregando categorias...); itens ao precisar
     pf.app = &app;
     UI ui(app);
     if (fileExists("/data/kickiptv_sem_efeitos")) { ui.fxMax = 0; ui.fxLevel = 0; trace("efeitos: desligados (/data/kickiptv_sem_efeitos)"); }
