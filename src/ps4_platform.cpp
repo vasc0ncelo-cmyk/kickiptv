@@ -4353,7 +4353,7 @@ int main() {
     app.heroInfoEnabled = true;
     app.tmdbKey = tmdbKey();
     app.xtLog = [](const std::string &m) { trace(m.c_str()); };         // diagnostico: tempo de cada categoria / conexao ao painel
-    app.prefetch = true;                       // itens de canais/filmes/series: baixam em SEGUNDO PLANO logo apos as categorias (a tela nunca trava)
+    app.prefetch = false;                      // itens: fillAllCategoriesProgress na abertura ("Carregando categorias 0/N", 3 abas em paralelo)
     pf.app = &app;
     UI ui(app);
     if (fileExists("/data/kickiptv_sem_efeitos")) { ui.fxMax = 0; ui.fxLevel = 0; trace("efeitos: desligados (/data/kickiptv_sem_efeitos)"); }

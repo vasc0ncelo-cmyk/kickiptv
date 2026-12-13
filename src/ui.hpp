@@ -859,8 +859,8 @@ struct UI {
             if (!m3uUrl.empty() && i == 0 && urls.size() == 1) break;
         }
         if (ok) {
-            // NAO baixa o catalogo aqui (antes: ~65 s com a tela travada). As categorias ja estao na tela; os itens chegam em SEGUNDO PLANO
-            // (App::startPrefetch, conexoes proprias) e uma categoria que o usuario abrir antes disso baixa so ela (ensureCategory, ~1 pedido).
+            // "Carregando categorias 0/N" ... N/N: as 3 abas baixam juntas (App::fillAllCategoriesProgress). Sem cache local: tudo do painel.
+            app.fillAllCategoriesProgress();
             resetBrowse();
         }
     }

@@ -507,73 +507,94 @@ struct App {
         curActive_ = false; cur_ = PfItem(); curItems_.clear(); curNames_.clear();
         return true;
     }
-    // Na abertura do app: carrega itens de TODAS as categorias com progresso 0/N ... N/N.
-    // Ao terminar, abrir uma categoria nao precisa baixar de novo (ja esta loaded).
+    // Na abertura do app: carrega itens de TODAS as categorias com progresso "Carregando categorias 0/N" ... "N/N".
+    // SEM cache local: tudo vem do painel. Ao terminar, abrir uma categoria nao precisa baixar de novo (ja esta loaded).
+    // VELOCIDADE: as 3 abas (canais, filmes, series) baixam AO MESMO TEMPO, cada uma numa conexao propria (antes: uma depois da outra,
+    // ~65 s no seu PS4; agora o tempo e o da aba maior). Cada aba e aplicada na lista assim que chega (canais primeiro: sao pequenos),
+    // e o contador sobe a cada categoria. A thread principal so espera, redesenhando a tela (nunca fica "parada").
     bool fillAllCategoriesProgress() {
         if (!xt.active) return true;
         stopPrefetch(0.5);
         const size_t total = list.channelCats.size() + list.movieCats.size() + list.seriesCats.size();
         if (total == 0) return true;
         size_t done = 0;
-        auto progress = [&]() {
-            const std::string m = "Carregando categorias " + std::to_string(done) + "/" + std::to_string(total) + "...";
+        const auto t0 = std::chrono::steady_clock::now();
+        auto progress = [&](bool withTime) {
+            std::string m = "Carregando categorias " + std::to_string(done) + "/" + std::to_string(total) + "...";
+            if (withTime) m += "  (" + std::to_string((int)std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - t0).count()) + " s)";
             say(m);
             pf.busy(m);
         };
-        progress();
-        auto fillTab = [&](Tab t) {
-            std::vector<Category> &cv = t == Tab::Channels ? list.channelCats : t == Tab::Movies ? list.movieCats : list.seriesCats;
-            if (cv.empty()) return;
+        progress(false);
+
+        struct TabJob { Tab t = Tab::Channels; std::atomic<bool> fin{false}; bool ok = false; bool started = false; bool applied = false; std::map<std::string, std::vector<PfRec>> by; };
+        TabJob jobs[3];
+        const Tab tabs[3] = {Tab::Channels, Tab::Movies, Tab::Series};      // canais primeiro (lista pequena: aparece em poucos segundos)
+        auto catsOf = [&](Tab t) -> std::vector<Category> & { return t == Tab::Channels ? list.channelCats : t == Tab::Movies ? list.movieCats : list.seriesCats; };
+        std::vector<std::thread> th;
+        fgLastMs() = 0;                                              // a thread principal esta ociosa: o segundo plano nao precisa esperar o "silencio" de 1,2 s
+        for (int i = 0; i < 3; i++) {
+            jobs[i].t = tabs[i];
+            if (catsOf(tabs[i]).empty()) { jobs[i].applied = true; continue; }
+            std::vector<std::string> ids;
+            for (const auto &c : catsOf(tabs[i])) ids.push_back(c.id);
+            const Tab t = tabs[i];
             const char *action = t == Tab::Channels ? "get_live_streams" : t == Tab::Movies ? "get_vod_streams" : "get_series";
-            std::string body;
-            bool bulkOk = false;
-            std::map<std::string, std::vector<PfRec>> by;
+            XtreamAcct acct = xt.acct; Platform *plat = &pf; TabJob *jb = &jobs[i];
             try {
-                if (pf.httpGet(xtreamApi(xt.acct, action), body)) {
-                    std::vector<PfRec> none;
-                    bulkOk = parseCategoryRecs(t, body, none, &by);
-                }
-            } catch (...) { bulkOk = false; }
-            std::string().swap(body);
-            if (bulkOk) {                                   // vazio ou sem nenhum category_id conhecido: nao confia, pede categoria por categoria
-                size_t items = 0, matched = 0;
-                for (auto &kv : by) items += kv.second.size();
-                for (const auto &c : cv) if (by.count(c.id)) matched++;
-                if (items == 0 || matched == 0) bulkOk = false;
-            }
-            if (!bulkOk) {
-                for (int i = 0; i < (int)cv.size(); i++) {
-                    ensureCategory(t, i);
-                    ++done;
-                    progress();
-                }
+                th.emplace_back([jb, t, action, acct, plat, ids] {
+                    bgPrio();
+                    std::string body; bool ok = false;
+                    try { ok = plat->httpGet(xtreamApi(acct, action), body); } catch (...) { ok = false; }
+                    if (ok) { std::vector<PfRec> none; try { ok = parseCategoryRecs(t, body, none, &jb->by); } catch (...) { ok = false; } }
+                    std::string().swap(body);
+                    if (ok) {                                         // vazio ou sem nenhum category_id conhecido: nao confia (cai no pedido por categoria)
+                        size_t items = 0, matched = 0;
+                        for (auto &kv : jb->by) items += kv.second.size();
+                        for (const auto &id : ids) if (jb->by.count(id)) matched++;
+                        if (items == 0 || matched == 0) ok = false;
+                    }
+                    if (!ok) jb->by.clear();
+                    jb->ok = ok;
+                    jb->fin = true;
+                });
+                jobs[i].started = true;
+            } catch (...) { jobs[i].started = false; }
+        }
+        auto applyTab = [&](TabJob &j) {
+            std::vector<Category> &cv = catsOf(j.t);
+            if (!j.ok) {                                              // pedido grande falhou: uma categoria por pedido (so esta aba)
+                for (int i = 0; i < (int)cv.size(); i++) { ensureCategory(j.t, i); ++done; progress(false); }
                 return;
             }
             for (int i = 0; i < (int)cv.size(); i++) {
                 Category &c = cv[i];
-                if (!c.unloaded()) { ++done; progress(); continue; }
-                auto it = by.find(c.id);
-                if (it == by.end() || it->second.empty()) {
-                    c.loaded = true;
-                    ++done;
-                    progress();
-                    continue;
-                }
-                cur_ = PfItem{t, i, std::string(), true, std::move(it->second)};
-                curPos_ = 0;
-                curActive_ = true;
-                curItems_.clear();
-                curNames_.clear();
-                while (curActive_) {
-                    if (applySlice(2.0)) break;
-                }
+                if (!c.unloaded()) { ++done; progress(false); continue; }
+                auto it = j.by.find(c.id);
+                if (it == j.by.end() || it->second.empty()) { c.loaded = true; ++done; progress(false); continue; }
+                cur_ = PfItem{j.t, i, std::string(), true, std::move(it->second)};
+                curPos_ = 0; curActive_ = true; curItems_.clear(); curNames_.clear();
+                while (curActive_) { if (applySlice(2.0)) break; }
                 ++done;
-                progress();
+                if (i % 4 == 0 || i + 1 == (int)cv.size()) progress(false);       // redesenha a cada poucas categorias (cada quadro custa tempo)
             }
+            j.by.clear();
         };
-        fillTab(Tab::Channels);
-        fillTab(Tab::Movies);
-        fillTab(Tab::Series);
+        int remain = 0; for (int i = 0; i < 3; i++) if (!jobs[i].applied) remain++;
+        auto lastDraw = std::chrono::steady_clock::now();
+        while (remain > 0) {
+            bool any = false;
+            for (int i = 0; i < 3; i++) {
+                TabJob &j = jobs[i];
+                if (j.applied) continue;
+                if (!j.started || j.fin.load()) { applyTab(j); j.applied = true; remain--; any = true; break; }     // uma aba por volta: as outras seguem baixando
+            }
+            if (!any) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(30));
+                if (std::chrono::steady_clock::now() - lastDraw > std::chrono::milliseconds(250)) { progress(true); lastDraw = std::chrono::steady_clock::now(); }
+            } else lastDraw = std::chrono::steady_clock::now();
+        }
+        for (auto &t : th) if (t.joinable()) t.join();
         say("Categorias prontas: " + std::to_string(total) + "/" + std::to_string(total));
         pf.busy("Categorias prontas: " + std::to_string(total) + "/" + std::to_string(total));
         return true;
