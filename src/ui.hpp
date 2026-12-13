@@ -834,26 +834,41 @@ struct UI {
     }
     void loadSavedList() {
         if (isFileList(m3uUrl)) { loadFileList(m3uUrl); return; }
-        // NUNCA trava a UI na rede. Cache na hora; painel em segundo plano.
+        // Categorias do painel NA HORA (so nomes: 3 pedidos leves). Mensagem visivel no rodape.
         std::vector<std::string> urls;
         if (!m3uUrl.empty()) urls.push_back(m3uUrl);
         else for (const auto &u : defaultListUrls()) urls.push_back(u);
         if (urls.empty()) { app.say("Nenhuma lista configurada"); return; }
-        for (size_t i = 0; i < urls.size(); i++) {
-            if (app.applyXtreamCacheOnly(urls[i])) {
-                m3uUrl = urls[i];
-                app.pf.saveSetting("m3u", urls[i]);
-                app.say("Categorias prontas (cache)");
-                if (!app.bgReloadBusy()) app.startBackgroundReload(urls[i]);
-                return;
-            }
-            if (!m3uUrl.empty()) break;   // so a lista escolhida
-        }
-        // Sem cache: sobe a UI e busca o painel em segundo plano
         m3uUrl = urls[0];
         app.pf.saveSetting("m3u", m3uUrl);
+        app.srcMode = "iptv";
+        try { app.pf.saveSetting("srcmode", "iptv"); } catch (...) {}
+        app.addonMode = false;
         app.say("Carregando categorias...");
-        app.startBackgroundReload(m3uUrl);
+        app.pf.busy("Carregando categorias...");   // redesenha o menu com a mensagem antes da rede
+        bool ok = false;
+        for (size_t i = 0; i < urls.size(); i++) {
+            if (i > 0) {
+                app.say("Tentando outro painel (" + std::to_string(i + 1) + "/" + std::to_string(urls.size()) + ")...");
+                app.pf.busy("Carregando categorias...");
+            }
+            // useCache=false: nao usa xtcats; so get_*_categories da rede
+            if (app.loadM3U(urls[i], false)) {
+                m3uUrl = urls[i];
+                app.pf.saveSetting("m3u", urls[i]);
+                ok = true;
+                break;
+            }
+            if (!m3uUrl.empty() && i == 0 && urls.size() == 1) break;
+        }
+        if (ok) {
+            const size_t n = app.list.channelCats.size() + app.list.movieCats.size() + app.list.seriesCats.size();
+            app.say("Categorias prontas: " + std::to_string(n) +
+                    " (" + std::to_string(app.list.channelCats.size()) + " canais, " +
+                    std::to_string(app.list.movieCats.size()) + " filmes, " +
+                    std::to_string(app.list.seriesCats.size()) + " series)");
+            resetBrowse();
+        }
     }
 
     // Itens da tela Kick TV

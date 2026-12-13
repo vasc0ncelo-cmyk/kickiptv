@@ -138,6 +138,7 @@ struct App {
     // ---- Cache local so das CATEGORIAS Xtream (nomes+ids). Abre na hora; a rede so atualiza. ----
     static std::string xtCatCacheKey(const XtreamAcct &a) { return a.base + "\t" + a.user + "\t" + a.pass; }
     void saveXtreamCatCache(const XtreamAcct &a, const Playlist &p) {
+        return; // xtcats desligado: categorias sempre da rede
         if (!p.xtream || !a.valid()) return;
         std::string o = "XT1\n" + xtCatCacheKey(a) + "\n";
         auto dump = [&](char tag, const std::vector<Category> &cv) {
@@ -151,6 +152,8 @@ struct App {
         try { pf.saveBlob("xtcats", o); } catch (...) {}
     }
     bool loadXtreamCatCache(const std::string &url, XtreamAcct &acct, Playlist &out) {
+        return false; // xtcats desligado
+
         out = Playlist();
         if (!xtreamParse(url, acct)) return false;
         std::string blob;
@@ -300,7 +303,7 @@ struct App {
         if (!isFile) {
             XtreamAcct acct; Playlist xp; std::string msg;
             say("Carregando categorias...");
-            pf.busy("Carregando categorias...");
+            pf.busy("Carregando categorias..."); // rodape + redesenho
             int r = xtreamConnect([&](const std::string &u, std::string &b) { return pf.httpGet(u, b); }, url, acct, xp, msg,
                                   [&]() { return pf.lastHttpStatus(); }, 3, 200);
             if (xtLog) xtLog("xtream-conectar resultado=" + std::to_string(r) + " http=" + std::to_string(pf.lastHttpStatus()) + (r >= 2 ? " | " + msg : std::string()));
