@@ -541,6 +541,8 @@ struct KickMpvStream {
     NetClient::Session sess;
     uint64_t size = 0;
     bool opened = false;
+    std::string head;          // os primeiros bytes do arquivo (ficam guardados: o mpv volta a eles depois de ler o indice no fim)
+    std::string tailBlk; uint64_t tailOff = 0;   // bloco perto do fim (indice do MP4)
     std::string cache;         // bytes [cacheOff, cacheOff + cache.size())
     uint64_t cacheOff = 0;
     bool live = false;         // live Kick via HlsFeeder (kicklive://)
@@ -603,7 +605,12 @@ static bool kickLooksLikeHtml(const std::string &b) {
     }
     return false;
 }
-static const uint64_t kMpvChunk = 2 * 1024 * 1024;   // 2 MB por pedido: menos idas a rede
+static const uint64_t kMpvChunk = 2 * 1024 * 1024;     // (legado)
+// O painel demora ~3 s para responder CADA pedido (o tempo quase nao depende do tamanho): poucos pedidos GRANDES abrem o video bem mais rapido.
+static const uint64_t kMpvFirst = 6ull << 20;           // 1o pedido (cabecalho + o comeco do video: normalmente ja basta para mostrar o 1o quadro)
+static const uint64_t kMpvSeq = 12ull << 20;            // leitura em sequencia
+static const uint64_t kMpvSeek = 6ull << 20;            // depois de um salto (usuario avancou/voltou)
+static const uint64_t kMpvTailWin = 12ull << 20;        // perto do fim do arquivo (indice "moov" do MP4): baixa ate o fim num pedido so
 
 
 // Links de video podem trazer espaco, acento ou aspas no caminho (nome do arquivo): o sceHttp recusa na hora ("illegal URL"). Codifica so o
@@ -714,20 +721,20 @@ static void *kickMpvOpen(void * /*ud*/, const char *url0, uint64_t *size_out) {
     if (!g_net.openSession(s->sess, s->url)) { trace(("mpv-open-sessao-falhou " + hostTag + " (endereco recusado pelo PS4)").c_str()); delete s; return nullptr; }
     s->opened = true;
     std::string tip; int st = 0; uint64_t total = 0;
-    bool got = g_net.getRange(s->sess, s->url, 0, kMpvChunk - 1, tip, st, &total);
+    bool got = g_net.getRange(s->sess, s->url, 0, kMpvFirst - 1, tip, st, &total);
     { char tb[200]; snprintf(tb, sizeof tb, "mpv-open-1o-pedido got=%d http=%d bytes=%zu total=%llu ", got ? 1 : 0, st, tip.size(), (unsigned long long)total); trace((std::string(tb) + hostTag).c_str()); }
     if (got && st == 429) {                                  // "muitas consultas": espera o que o servidor pediu (no maximo 4 s) e tenta de novo uma vez
         trace(("mpv-open-429 " + g_net.lastErrInfo).c_str());
         const int wait = std::min(4, std::max(1, g_net.lastRetryAfter));
         for (int i = 0; i < wait * 10 && !s->cancelled.load(); i++) sceKernelUsleep(100000);
         tip.clear(); st = 0; total = 0;
-        got = g_net.getRange(s->sess, s->url, 0, kMpvChunk - 1, tip, st, &total);
+        got = g_net.getRange(s->sess, s->url, 0, kMpvFirst - 1, tip, st, &total);
         { char tb[120]; snprintf(tb, sizeof tb, "mpv-open-429-retry got=%d http=%d bytes=%zu", got ? 1 : 0, st, tip.size()); trace(tb); }
     }
     if (got && (st == 503 || st == 502 || st == 504) && !s->cancelled.load()) {      // painel ocupado: uma nova tentativa rapida na MESMA conexao
         sceKernelUsleep(250000);
         tip.clear(); st = 0; total = 0;
-        got = g_net.getRange(s->sess, s->url, 0, kMpvChunk - 1, tip, st, &total);
+        got = g_net.getRange(s->sess, s->url, 0, kMpvFirst - 1, tip, st, &total);
         { char tb[120]; snprintf(tb, sizeof tb, "mpv-open-503-retry got=%d http=%d bytes=%zu", got ? 1 : 0, st, tip.size()); trace(tb); }
     }
     // alguns paineis recusam Range: tenta GET simples se o Range falhou
@@ -747,7 +754,7 @@ static void *kickMpvOpen(void * /*ud*/, const char *url0, uint64_t *size_out) {
     if (st == 200 && total == 0) total = tip.size();
     s->size = total;
     if (size_out) *size_out = total;
-    s->cache = std::move(tip); s->cacheOff = 0;
+    s->head = std::move(tip);
     // (sem conexao extra em paralelo: painel que limita a 1 conexao por usuario travava a leitura principal por ~15 s)
     trace("mpv-stream-aberto");
     return s;
@@ -795,12 +802,28 @@ static int64_t kickMpvRead(void *cookie, uint64_t offset, char *buf, uint64_t n)
             return (int64_t)take;
         }
     }
-    if (offset < s->cacheOff || offset >= s->cacheOff + s->cache.size()) {
+    auto inBlk = [&](const std::string &d, uint64_t off0) { return !d.empty() && offset >= off0 && offset < off0 + d.size(); };
+    auto serve = [&](const std::string &d, uint64_t off0) -> int64_t {
+        uint64_t from = offset - off0, take = d.size() - from;
+        if (take > n) take = n;
+        memcpy(buf, d.data() + from, (size_t)take);
+        return (int64_t)take;
+    };
+    if (inBlk(s->head, 0)) return serve(s->head, 0);
+    if (inBlk(s->cache, s->cacheOff)) return serve(s->cache, s->cacheOff);
+    if (inBlk(s->tailBlk, s->tailOff)) return serve(s->tailBlk, s->tailOff);
+    {
         if (!s->opened) { if (!g_net.openSession(s->sess, s->url)) return -1; s->opened = true; }
+        // Tamanho do pedido: perto do fim do arquivo = ate o fim (indice do MP4, 1 pedido); em sequencia = grande; depois de um salto = medio.
+        const bool toTail = s->size > 0 && offset < s->size && s->size - offset <= kMpvTailWin;
+        uint64_t len = kMpvSeek;
+        if (toTail) len = s->size - offset;
+        else if (offset == s->head.size() || offset == s->cacheOff + s->cache.size()) len = kMpvSeq;
         std::string body; int st = 0; uint64_t total = 0; bool ok = false;
         for (int attempt = 0; attempt < 3 && !ok; attempt++) {
             body.clear(); st = 0; total = 0;
-            if (g_net.getRange(s->sess, s->url, offset, offset + kMpvChunk - 1, body, st, &total) && (st == 206 || st == 416 || (st == 200 && offset == 0))) { ok = true; break; }
+            if (g_net.getRange(s->sess, s->url, offset, offset + len - 1, body, st, &total) && (st == 206 || st == 416 || (st == 200 && offset == 0))) { ok = true; break; }
+            if (s->cancelled.load()) return -1;
             g_net.closeSession(s->sess); s->opened = false;
             if (!g_net.openSession(s->sess, s->url)) return -1;
             s->opened = true;
@@ -808,13 +831,12 @@ static int64_t kickMpvRead(void *cookie, uint64_t offset, char *buf, uint64_t n)
         if (!ok) return -1;
         if (total > 0) s->size = total;
         if (st == 416 || body.empty()) return 0;
-        s->cache = std::move(body); s->cacheOff = offset;
+        if (toTail) { s->tailBlk = std::move(body); s->tailOff = offset; }
+        else { s->cache = std::move(body); s->cacheOff = offset; }
     }
-    uint64_t from = offset - s->cacheOff;
-    uint64_t take = s->cache.size() - from;
-    if (take > n) take = n;
-    memcpy(buf, s->cache.data() + from, (size_t)take);
-    return (int64_t)take;
+    if (inBlk(s->tailBlk, s->tailOff)) return serve(s->tailBlk, s->tailOff);
+    if (inBlk(s->cache, s->cacheOff)) return serve(s->cache, s->cacheOff);
+    return 0;
 }
 static void kickMpvClose(void *cookie) {
     auto *s = (KickMpvStream *)cookie;
@@ -874,6 +896,26 @@ struct Ps4Platform : Platform {
     std::atomic<int> lastStatus_{0};
     bool httpGet(const std::string &url, std::string &body) override {
         int st = 0;
+        // Catalogo/login do painel em SEGUNDO PLANO: conexoes proprias (uma por thread, reaproveitadas), FORA da fila geral (httpMx).
+        // Antes as ~100 categorias baixavam uma por vez atras de todo o resto (~135 s); assim baixam varias juntas e o seu clique
+        // (categoria, filme, serie) nunca espera atras do catalogo.
+        if (isBgThread() && url.find("player_api.php") != std::string::npos) {
+            static const int kSlots = 6;
+            static NetClient::Session sess[kSlots];
+            static std::mutex smx[kSlots];
+            static std::atomic<int> nextSlot{0};
+            thread_local int slot = -1;
+            if (slot < 0) slot = nextSlot.fetch_add(1) % kSlots;
+            bgYield();
+            if (g_quitting) return false;
+            std::lock_guard<std::mutex> lk(smx[slot]);
+            sess[slot].recvSec = 20;
+            bool ok = false;
+            try { ok = g_net.getKA(sess[slot], url, body, st, 48u * 1024 * 1024, 60); } catch (...) { ok = false; }
+            if (ok || st > 0) { lastStatus_ = ok ? st : st; return ok && st >= 200 && st < 300; }
+            // falhou sem resposta: tenta uma vez pelo caminho antigo (fila geral)
+            st = 0; body.clear();
+        }
         // 30 s: paineis IPTV (player_api) costumam demorar na 1a resposta; 15 s gerava "sem resposta" e nenhuma categoria.
         bool ok = g_net.get(url, body, st, 48u * 1024 * 1024, nullptr, nullptr, 12);
         lastStatus_ = ok ? st : (st > 0 ? st : 0);

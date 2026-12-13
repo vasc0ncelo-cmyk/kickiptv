@@ -523,7 +523,7 @@ struct App {
         auto sh = std::make_shared<PfShared>(); sh->total = jobs.size(); sh->ordered = true;      // varias conexoes: a thread principal aplica na ORDEM dos pedidos
         pfs_ = sh;
         XtreamAcct acct = xt.acct; Platform *plat = &pf;
-        // 3 conexoes em paralelo (antes 1): o catalogo baixa ~3x mais rapido. Uma thread coordena e espera as outras.
+        // 5 conexoes em paralelo (cada uma propria, fora da fila geral): o catalogo baixa ~5x mais rapido. Uma thread coordena e espera as outras.
         pfTh_ = std::thread([sh, jobs, acct, plat] {
             bgPrio();
             auto next = std::make_shared<std::atomic<size_t>>(0);
@@ -547,7 +547,7 @@ struct App {
                 }
             };
             std::vector<std::thread> ws;
-            for (int w = 0; w < 2; w++) { try { ws.emplace_back(worker); } catch (...) {} }
+            for (int w = 0; w < 4; w++) { try { ws.emplace_back(worker); } catch (...) {} }      // 5 conexoes no total (a atual + 4)
             worker();
             for (auto &t : ws) t.join();
             sh->finished = true;
