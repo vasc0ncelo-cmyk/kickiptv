@@ -2205,7 +2205,13 @@ static void *kickLiveOpen(uint64_t *size_out) {
         g_feed.start(g_kickLiveUrl, false);                     // escolhe a variante (resolucao), baixa playlist + segmentos
         trace("kicklive-feeder");
         const int need = std::max(2, g_feed.wantSegs.load());
+        const double tw0 = HlsFeeder::nowSecF();
         for (int i = 0; i < 500 && g_feed.segs.load() < need && !g_feed.failed.load() && g_feed.run.load(); i++) sceKernelUsleep(50000);   // ate 25 s
+        {   // diagnostico: quanto o alimentador levou e o motivo se falhou (sem URL nem credenciais)
+            std::string st = g_feed.getStatus(); if (st.size() > 90) st.resize(90);
+            char b[200]; snprintf(b, sizeof b, "kicklive-espera %.1fs segs=%d/%d falhou=%d status=%s", HlsFeeder::nowSecF() - tw0, g_feed.segs.load(), need, g_feed.failed.load() ? 1 : 0, st.c_str());
+            trace(b);
+        }
         if (g_feed.failed.load() || g_feed.segs.load() == 0) { trace("kicklive-falhou"); g_feed.abort(); return nullptr; }
     } else trace("kicklive-reabriu");
     auto *s = new KickMpvStream();

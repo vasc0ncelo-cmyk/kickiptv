@@ -864,6 +864,9 @@ bool play(const std::string &url, bool live, long long startSec) {
         g_hwWanted = hw; g_hwChecked = false; g_hwT0 = std::chrono::steady_clock::now();
         std::string liveOpts = std::string("force-seekable=no,demuxer-max-bytes=20MiB,demuxer-max-back-bytes=0,demuxer-readahead-secs=8,cache=no,vd-lavc-threads=") + (hw ? "1" : "4");
         // Opcoes SO deste arquivo (somem quando ele termina): live Kick = cache pequeno; filme/serie com ponto salvo = "start".
+        // Live Kick: o alimentador HLS leva varios segundos para juntar os primeiros segmentos; com o "network-timeout" global (8 s) o mpv desistia
+        // ("loading failed") ANTES do stream abrir (o log mostrava kicklive-aberto logo depois do erro). So para este arquivo: 30 s.
+        if (kickLive) liveOpts += ",network-timeout=30";
         std::string fileOpts = kickLive ? liveOpts : std::string();
         // Canal ao vivo do IPTV: cache pequeno (como a Kick). Filme/serie e canal usavam o cache grande do boot e enchiam a memoria aos poucos.
         if (live && !kickLive) fileOpts = "demuxer-max-bytes=16MiB,demuxer-max-back-bytes=0,demuxer-readahead-secs=8,cache=no";
