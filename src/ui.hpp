@@ -859,8 +859,7 @@ struct UI {
             if (!m3uUrl.empty() && i == 0 && urls.size() == 1) break;
         }
         if (ok) {
-            // "Carregando categorias 0/N" ... N/N: as 3 abas baixam juntas (App::fillAllCategoriesProgress). Sem cache local: tudo do painel.
-            app.fillAllCategoriesProgress();
+            // Categorias abrem sob demanda (App::ensureCategory): so a que o usuario abrir e baixada. Sem baixar o catalogo todo e sem cache local.
             resetBrowse();
         }
     }

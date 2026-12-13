@@ -413,12 +413,49 @@ struct App {
         say("Carregando \"" + c.name + "\"...");
         pf.busy("Carregando \"" + c.name + "\"...");
         const char *action = t == Tab::Channels ? "get_live_streams" : t == Tab::Movies ? "get_vod_streams" : "get_series";
-        std::string body;
+        // Rede + leitura do JSON numa thread; a principal so redesenha "Carregando..." (30 ms) e depois monta a lista em fatias curtas.
+        // Assim a UI nao trava (nada de 'laco-lento') e a categoria aparece assim que o painel responde. Sem cache em arquivo.
+        struct Res { std::atomic<bool> fin{false}; bool got = false, parsed = false; size_t bytes = 0; std::vector<PfRec> recs; };
+        auto res = std::make_shared<Res>();
+        XtreamAcct acct = xt.acct; Platform *plat = &pf; const std::string cid = c.id;
         const auto tc0 = std::chrono::steady_clock::now();
-        if (!pf.httpGet(xtreamApi(xt.acct, action, "category_id=" + c.id), body)) { say("Falha ao carregar a categoria (o painel nao respondeu)"); return false; }
+        bool started = false; std::thread th;
+        try {
+            th = std::thread([res, t, action, acct, plat, cid] {
+                std::string body;
+                try {
+                    res->got = plat->httpGet(xtreamApi(acct, action, "category_id=" + cid), body);
+                    if (res->got) { res->bytes = body.size(); res->parsed = parseCategoryRecs(t, body, res->recs); }
+                } catch (...) { res->got = false; res->parsed = false; res->recs.clear(); }
+                res->fin = true;
+            });
+            started = true;
+        } catch (...) { started = false; }
+        if (started) {
+            auto lastDraw = tc0;
+            while (!res->fin.load()) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(30));
+                const auto now = std::chrono::steady_clock::now();
+                if (now - lastDraw > std::chrono::milliseconds(250)) {
+                    lastDraw = now;
+                    pf.busy("Carregando \"" + c.name + "\"...  (" + std::to_string((int)std::chrono::duration_cast<std::chrono::seconds>(now - tc0).count()) + " s)");
+                }
+            }
+            th.join();
+        } else {                                                   // sem thread: caminho antigo (na principal)
+            std::string body;
+            res->got = pf.httpGet(xtreamApi(xt.acct, action, "category_id=" + c.id), body);
+            if (res->got) { res->bytes = body.size(); res->parsed = parseCategoryRecs(t, body, res->recs); }
+        }
         const auto tc1 = std::chrono::steady_clock::now();
-        if (xtLog) xtLog("categoria-baixada " + std::to_string((int)std::chrono::duration_cast<std::chrono::milliseconds>(tc1 - tc0).count()) + "ms bytes=" + std::to_string(body.size()));
-        if (!applyCategoryBody(t, c, body)) { say("Falha ao carregar a categoria (resposta invalida do painel)"); return false; }
+        if (xtLog) xtLog("categoria-baixada " + std::to_string((int)std::chrono::duration_cast<std::chrono::milliseconds>(tc1 - tc0).count()) + "ms bytes=" + std::to_string(res->bytes));
+        if (!res->got) { say("Falha ao carregar a categoria (o painel nao respondeu)"); return false; }
+        if (!res->parsed) { say("Falha ao carregar a categoria (resposta invalida do painel)"); return false; }
+        cur_ = PfItem{t, idx, std::string(), true, std::move(res->recs)};
+        curPos_ = 0; curActive_ = true; curItems_.clear(); curNames_.clear();
+        try { while (curActive_) { if (applySlice(0.05)) break; } }
+        catch (const std::bad_alloc &) { say("Memoria insuficiente para esta categoria"); curActive_ = false; cur_ = PfItem(); }
+        if (!c.loaded) { c.loaded = true; }
         say(c.name + ": " + std::to_string(c.size()) + " itens");
         return true;
     }

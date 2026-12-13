@@ -4368,7 +4368,7 @@ int main() {
     app.heroInfoEnabled = true;
     app.tmdbKey = tmdbKey();
     app.xtLog = [](const std::string &m) { trace(m.c_str()); };         // diagnostico: tempo de cada categoria / conexao ao painel
-    app.prefetch = false;                      // itens: fillAllCategoriesProgress na abertura ("Carregando categorias 0/N", 3 abas em paralelo)
+    app.prefetch = false;                      // itens: so da categoria aberta (ensureCategory, numa thread); nada de baixar o catalogo todo na abertura
     pf.app = &app;
     UI ui(app);
     if (fileExists("/data/kickiptv_sem_efeitos")) { ui.fxMax = 0; ui.fxLevel = 0; trace("efeitos: desligados (/data/kickiptv_sem_efeitos)"); }
