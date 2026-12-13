@@ -102,6 +102,20 @@ jobs:
           # O app abre com TODAS as categorias prontas (sem esperar rede). Se o painel nao responder aqui, o build FALHA de proposito
           # (antes saia um PKG sem catalogo, em silencio).
           rm -rf assets
+          if [ -s catalog/kickiptv_xtitems.dat ]; then
+            # Catalogo salvo do PS4 (pasta catalog/): usa direto, sem rede (rapido). Vira "embutido" (hora = 1).
+            echo "usando o catalogo salvo em catalog/ (sem baixar nada)"
+            mkdir -p assets
+            python3 - <<'PY'
+          d = open("catalog/kickiptv_xtitems.dat", "rb").read()
+          assert d.startswith(b"XI1\n")
+          p1 = d.index(b"\n", 4); p2 = d.index(b"\n", p1 + 1)
+          open("assets/kickiptv_xtitems.dat", "wb").write(d[:p1 + 1] + b"1" + d[p2:])
+          PY
+            [ -s catalog/kickiptv_xtcats.dat ] && cp catalog/kickiptv_xtcats.dat assets/ || true
+            ls -l assets
+            exit 0
+          fi
           MK=tools/mkcatalog.cpp; [ -f "$MK" ] || MK=src/mkcatalog.cpp
           g++ -std=c++17 -O2 -pthread -o mkcat "$MK" src/m3u.cpp
           # diagnostico: o painel responde a este servidor do GitHub?
@@ -151,10 +165,10 @@ jobs:
               sleep 5
             done
           else
-            for PX in $(head -8 /tmp/brproxies.txt); do
+            for PX in $(head -3 /tmp/brproxies.txt); do
               echo "gerando catalogo pelo proxy $PX"
               rm -rf assets
-              if MKCAT_CURL_EXTRA="-x http://$PX" timeout 900 ./mkcat assets && [ -s assets/kickiptv_xtitems.dat ]; then OK=1; break; fi
+              if MKCAT_CURL_EXTRA="-x http://$PX" timeout 240 ./mkcat assets && [ -s assets/kickiptv_xtitems.dat ]; then OK=1; break; fi
             done
           fi
           if [ "$OK" != 1 ] || [ ! -s assets/kickiptv_xtitems.dat ]; then
