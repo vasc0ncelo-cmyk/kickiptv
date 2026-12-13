@@ -8,7 +8,7 @@ CONTENT_ID := IV0000-KICK00001_00-KICKIPTV00000000
 TITLE_ID := KICK00001
 TITLE := Kick IPTV
 # mkcatalog.cpp e uma ferramenta de build (tem o proprio main): nao entra no app. bootmark.cpp fica fora de proposito.
-SRCS := $(filter-out src/mkcatalog.cpp src/bootmark.cpp,$(wildcard src/*.cpp))
+SRCS := $(filter-out src/mkcatalog.cpp src/bootmark.cpp $(wildcard src/test_*.cpp),$(wildcard src/*.cpp))   # test_*.cpp so em tests/ (se cair em src/ e ignorado)
 OBJS := $(patsubst src/%.cpp,build/%.o,$(SRCS))
 
 # mpv (igual GMCA): make USE_LIBMPV=1 PACBREW=/caminho/openorbis
