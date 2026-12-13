@@ -421,7 +421,7 @@ struct NetClient {
     // GET reaproveitando a conexao de 's' (so use de UMA thread por sessao). Se a conexao antiga caiu, refaz uma vez.
     // Leitura interrompida no meio (erro de rede) conta como falha: antes devolvia o segmento cortado como se fosse bom.
     // maxSecs > 0: prazo TOTAL da resposta. O timeout do sceHttp vale por leitura; uma conexao que entrega bytes devagar nunca estourava.
-    bool getKA(Session &s, const std::string &url, std::string &body, int &status, size_t maxBytes = 1536 * 1024, double maxSecs = 0) {
+    bool getKA(Session &s, const std::string &url, std::string &body, int &status, size_t maxBytes = 1536 * 1024, double maxSecs = 0, bool abortOnHold = false) {
         for (int attempt = 0; attempt < 2; attempt++) {
             status = 0; body.clear();
             struct timespec t0; clock_gettime(CLOCK_MONOTONIC, &t0);
@@ -444,6 +444,7 @@ struct NetClient {
                         if (n < 0) { ok = clean = false; break; }
                         if (n == 0) break;
                         body.append(buf.data(), n);
+                        if (abortOnHold && fgHold().load() > 0) { ok = clean = false; break; }     // um video esta abrindo: larga a conexao do segundo plano
                         if (body.size() > maxBytes) { clean = false; break; }   // resposta nao lida ate o fim: nao reaproveita
                         if (maxSecs > 0) {
                             struct timespec t1; clock_gettime(CLOCK_MONOTONIC, &t1);
@@ -731,11 +732,11 @@ static void *kickMpvOpen(void * /*ud*/, const char *url0, uint64_t *size_out) {
         got = g_net.getRange(s->sess, s->url, 0, kMpvFirst - 1, tip, st, &total);
         { char tb[120]; snprintf(tb, sizeof tb, "mpv-open-429-retry got=%d http=%d bytes=%zu", got ? 1 : 0, st, tip.size()); trace(tb); }
     }
-    if (got && (st == 503 || st == 502 || st == 504) && !s->cancelled.load()) {      // painel ocupado: uma nova tentativa rapida na MESMA conexao
-        sceKernelUsleep(250000);
+    for (int rt = 0; rt < 3 && got && (st == 503 || st == 502 || st == 504) && !s->cancelled.load(); rt++) {      // painel ocupado: ate 3 novas tentativas (0,6 / 1,2 / 2 s) na mesma conexao
+        sceKernelUsleep(rt == 0 ? 600000 : rt == 1 ? 1200000 : 2000000);
         tip.clear(); st = 0; total = 0;
         got = g_net.getRange(s->sess, s->url, 0, kMpvFirst - 1, tip, st, &total);
-        { char tb[120]; snprintf(tb, sizeof tb, "mpv-open-503-retry got=%d http=%d bytes=%zu", got ? 1 : 0, st, tip.size()); trace(tb); }
+        { char tb[120]; snprintf(tb, sizeof tb, "mpv-open-%d-retry%d got=%d http=%d bytes=%zu", st, rt + 1, got ? 1 : 0, st, tip.size()); trace(tb); }
     }
     // alguns paineis recusam Range: tenta GET simples se o Range falhou
     if (!got || (st != 206 && st != 200) || tip.empty()) {
@@ -911,7 +912,7 @@ struct Ps4Platform : Platform {
             std::lock_guard<std::mutex> lk(smx[slot]);
             sess[slot].recvSec = 20;
             bool ok = false;
-            try { ok = g_net.getKA(sess[slot], url, body, st, 48u * 1024 * 1024, 60); } catch (...) { ok = false; }
+            try { ok = g_net.getKA(sess[slot], url, body, st, 96u * 1024 * 1024, 120, true); } catch (...) { ok = false; }
             if (ok || st > 0) { lastStatus_ = ok ? st : st; return ok && st >= 200 && st < 300; }
             // falhou sem resposta: tenta uma vez pelo caminho antigo (fila geral)
             st = 0; body.clear();

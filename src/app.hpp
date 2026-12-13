@@ -455,7 +455,8 @@ struct App {
     struct PfRec { std::string name, id, logo, ext, cover, backdrop, plot, url; int added = 0, rate10 = 0; };   // url: so vindo da copia local
     struct PfItem { Tab t; int idx; std::string body; bool ok; std::vector<PfRec> recs; size_t seq = 0; };
     // le o corpo JSON de uma categoria em registros (funcao pura: roda em qualquer thread). false = nao e uma lista
-    static bool parseCategoryRecs(Tab t, const std::string &body, std::vector<PfRec> &out) {
+    // bulk != nullptr: resposta do painel SEM filtro de categoria (catalogo todo); os registros vao agrupados pelo category_id.
+    static bool parseCategoryRecs(Tab t, const std::string &body, std::vector<PfRec> &out, std::map<std::string, std::vector<PfRec>> *bulk = nullptr) {
         size_t f = body.find_first_not_of(" \t\r\n\xEF\xBB\xBF");
         if (f == std::string::npos || body[f] != '[') return false;
         try {
@@ -468,9 +469,10 @@ struct App {
                     r.logo = it.str("stream_icon");
                     if (t == Tab::Movies) { r.ext = it.str("container_extension"); r.added = (int)it.num("added"); double rt = atof(it.str("rating").c_str()); if (rt > 0 && rt <= 10) r.rate10 = (int)(rt * 10 + 0.5); }
                 }
-                out.push_back(std::move(r));
+                if (bulk) (*bulk)[it.str("category_id")].push_back(std::move(r));
+                else out.push_back(std::move(r));
             });
-        } catch (const std::bad_alloc &) { out.clear(); out.shrink_to_fit(); return false; }
+        } catch (const std::bad_alloc &) { out.clear(); out.shrink_to_fit(); if (bulk) bulk->clear(); return false; }
         return true;
     }
     // Aplicacao em FATIAS (thread principal): monta Entry/lista a partir dos registros ja lidos. true = terminou esta categoria.
@@ -526,12 +528,48 @@ struct App {
         // 5 conexoes em paralelo (cada uma propria, fora da fila geral): o catalogo baixa ~5x mais rapido. Uma thread coordena e espera as outras.
         pfTh_ = std::thread([sh, jobs, acct, plat] {
             bgPrio();
+            // FASE 1 (rapida): o painel responde o catalogo INTEIRO de cada aba num pedido so (sem category_id) e a app separa por categoria.
+            // ~105 pedidos pequenos (cada um com ~0,4 s so de espera) viram 3 pedidos grandes. Se o painel nao aceitar, cai no modo antigo
+            // (uma categoria por pedido) so para a aba que falhou.
+            auto skip = std::make_shared<std::vector<char>>(jobs.size(), 0);
+            {
+                const Tab order[3] = {Tab::Movies, Tab::Series, Tab::Channels};
+                for (Tab bt : order) {
+                    if (sh->stop) break;
+                    const char *action = bt == Tab::Channels ? "get_live_streams" : bt == Tab::Movies ? "get_vod_streams" : "get_series";
+                    const auto b0 = std::chrono::steady_clock::now();
+                    std::string body; bool ok = false;
+                    try { ok = plat->httpGet(xtreamApi(acct, action), body); } catch (...) { ok = false; }
+                    const size_t bytes = body.size();
+                    const auto b1 = std::chrono::steady_clock::now();
+                    std::map<std::string, std::vector<PfRec>> by; std::vector<PfRec> none;
+                    if (ok) ok = parseCategoryRecs(bt, body, none, &by);
+                    std::string().swap(body);
+                    size_t items = 0, matched = 0;
+                    for (auto &kv : by) items += kv.second.size();
+                    for (size_t k = 0; k < jobs.size(); k++) if (jobs[k].t == bt && by.count(jobs[k].id)) matched++;
+                    if (ok && (items == 0 || matched == 0)) ok = false;           // vazio ou sem category_id: nao confia, usa o modo antigo
+                    plat->diag(std::string("catalogo-bulk ") + action + " ok=" + (ok ? "1" : "0") + " bytes=" + std::to_string(bytes) + " itens=" + std::to_string(items) +
+                               " cats=" + std::to_string(matched) + " rede=" + std::to_string((int)std::chrono::duration_cast<std::chrono::milliseconds>(b1 - b0).count()) +
+                               "ms total=" + std::to_string((int)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - b0).count()) + "ms");
+                    if (!ok) continue;
+                    std::lock_guard<std::mutex> l(sh->m);
+                    for (size_t k = 0; k < jobs.size(); k++) {
+                        if (jobs[k].t != bt) continue;
+                        PfItem it{bt, jobs[k].idx, std::string(), true}; it.seq = k;
+                        auto f = by.find(jobs[k].id); if (f != by.end()) it.recs = std::move(f->second);
+                        (*skip)[k] = 1;
+                        sh->q.push_back(std::move(it));
+                    }
+                }
+            }
             auto next = std::make_shared<std::atomic<size_t>>(0);
-            auto worker = [sh, jobs, acct, plat, next] {
+            auto worker = [sh, jobs, acct, plat, next, skip] {
                 bgPrio();
                 for (;;) {
                     const size_t k = next->fetch_add(1);
                     if (k >= jobs.size() || sh->stop) break;
+                    if ((*skip)[k]) continue;                          // ja veio no pedido grande da aba
                     const Job &j = jobs[k];
                     while (!sh->stop) {                                // a thread principal e mais lenta que a rede: espera ela esvaziar a fila
                         { std::lock_guard<std::mutex> l(sh->m); if (sh->q.size() < 12 || k == sh->want.load()) break; }
@@ -547,7 +585,7 @@ struct App {
                 }
             };
             std::vector<std::thread> ws;
-            for (int w = 0; w < 4; w++) { try { ws.emplace_back(worker); } catch (...) {} }      // 5 conexoes no total (a atual + 4)
+            for (int w = 0; w < 1; w++) { try { ws.emplace_back(worker); } catch (...) {} }      // modo antigo (so se o pedido grande falhar): 2 conexoes
             worker();
             for (auto &t : ws) t.join();
             sh->finished = true;
@@ -673,10 +711,10 @@ struct App {
         if (!xt.active || list.channelCats.size() + list.movieCats.size() + list.seriesCats.size() == 0) return false;
         std::string blob;
         try { blob = pf.loadBlob("xtitems", kItemsCacheMax + 1024); } catch (...) { return false; }
-        if (blob.size() < 16 || blob.compare(0, 4, "XI1\n") != 0) return false;
+        if (blob.size() < 16 || blob.compare(0, 4, "XI1\n") != 0) { if (xtLog) xtLog("catalogo-copia-ignorada: sem copia (bytes=" + std::to_string(blob.size()) + ")"); return false; }
         size_t p1 = blob.find('\n', 4), p2 = p1 == std::string::npos ? p1 : blob.find('\n', p1 + 1);
         if (p2 == std::string::npos) return false;
-        if (blob.compare(4, p1 - 4, xtCatCacheKey(xt.acct)) != 0) return false;
+        if (blob.compare(4, p1 - 4, xtCatCacheKey(xt.acct)) != 0) { if (xtLog) xtLog("catalogo-copia-ignorada: conta diferente (" + blob.substr(4, p1 - 4) + " x " + xtCatCacheKey(xt.acct) + ")"); return false; }
         const long long when = atoll(blob.c_str() + p1 + 1), now = (long long)time(nullptr);
         if (when != kItemsBundled && (when <= 0 || now - when > kItemsCacheAgeSec || when - now > 86400)) return false;   // when == 1: catalogo que vem DENTRO do app (gerado no build): vale sempre
         std::map<std::string, int> idx[3];                     // id da categoria -> posicao (0 canais, 1 filmes, 2 series)
