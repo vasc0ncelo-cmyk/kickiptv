@@ -719,13 +719,13 @@ bool boot() {
     mpv_set_option_string(g_mpv, "cache", "yes");
     mpv_set_option_string(g_mpv, "demuxer-max-bytes", "16MiB");
     mpv_set_option_string(g_mpv, "demuxer-max-back-bytes", "6MiB");
-    mpv_set_option_string(g_mpv, "demuxer-readahead-secs", "6");
-    mpv_set_option_string(g_mpv, "cache-secs", "6");
+    mpv_set_option_string(g_mpv, "demuxer-readahead-secs", "3");
+    mpv_set_option_string(g_mpv, "cache-secs", "3");
     mpv_set_option_string(g_mpv, "stream-buffer-size", "1MiB");
     mpv_set_option_string(g_mpv, "cache-pause", "yes");
     mpv_set_option_string(g_mpv, "cache-pause-initial", "no");
     mpv_set_option_string(g_mpv, "cache-pause-wait", "2");
-    mpv_set_option_string(g_mpv, "network-timeout", "12");
+    mpv_set_option_string(g_mpv, "network-timeout", "8");
     mpv_set_option_string(g_mpv, "force-seekable", "no");  // nao sonda o fim do arquivo na abertura (mais rapido)
     // ---- AUDIO ----
     mpv_set_option_string(g_mpv, "audio-channels", "stereo");
@@ -873,7 +873,7 @@ bool play(const std::string &url, bool live, long long startSec) {
         // HLS ao vivo: comecar na PONTA (ultimo segmento). O padrao do ffmpeg e 3 segmentos antes: cada reabertura/reconexao "voltava" ~30 s e a
         // pessoa via o mesmo trecho em loop. VOD fica no padrao.
         mpv_set_property_string(g_mpv, "demuxer-lavf-o", live ? "live_start_index=-1" : "live_start_index=-3");
-        mpv_set_property_string(g_mpv, "force-seekable", live ? "no" : "yes");
+        mpv_set_property_string(g_mpv, "force-seekable", "no");  // nunca sonda o fim na abertura (seek ainda funciona com Content-Range)
         seekAfter = 0;
         const char *cmd[] = {"loadfile", wrap.c_str(), "replace", fileOpts.empty() ? nullptr : fileOpts.c_str(), nullptr};   // mpv 0.36: sem o indice "0"
         int lrc = mpv_command(g_mpv, cmd);
@@ -892,7 +892,7 @@ bool play(const std::string &url, bool live, long long startSec) {
     // IMPORTANTE: nao segurar g_mx enquanto o demuxer le via stream_cb
 
     bool gotLoaded = false, gotFail = false;
-    for (int i = 0; i < 120 && !gotLoaded && !gotFail; i++) {   // max ~12 s (antes 40 s) para abrir; falha rapido em link morto
+    for (int i = 0; i < 80 && !gotLoaded && !gotFail; i++) {   // max ~8 s; falha rapido em link morto
         std::lock_guard<std::mutex> lk(g_mx);
         if (!g_mpv) return false;
         mpv_event *ev = mpv_wait_event(g_mpv, 0.1);

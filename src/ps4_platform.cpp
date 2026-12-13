@@ -608,7 +608,7 @@ static bool kickLooksLikeHtml(const std::string &b) {
 }
 static const uint64_t kMpvChunk = 2 * 1024 * 1024;     // (legado)
 // O painel demora ~3 s para responder CADA pedido (o tempo quase nao depende do tamanho): poucos pedidos GRANDES abrem o video bem mais rapido.
-static const uint64_t kMpvFirst = 512ull << 10;         // 512 KiB: 1o quadro o mais rapido possivel
+static const uint64_t kMpvFirst = 256ull << 10;         // 256 KiB: 1o quadro o mais rapido possivel
 static const uint64_t kMpvSeq = 12ull << 20;            // leitura em sequencia
 static const uint64_t kMpvSeek = 6ull << 20;            // depois de um salto (usuario avancou/voltou)
 static const uint64_t kMpvTailWin = 12ull << 20;        // perto do fim do arquivo (indice "moov" do MP4): baixa ate o fim num pedido so
