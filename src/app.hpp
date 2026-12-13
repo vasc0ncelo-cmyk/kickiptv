@@ -452,7 +452,7 @@ struct App {
     static constexpr size_t kXtPrefetchCap = 80000;
     // Registro ja lido do JSON (a leitura pesada acontece na THREAD DE REDE; a principal so monta a lista, em fatias pequenas)
     struct PfRec { std::string name, id, logo, ext, cover, backdrop, plot, url; int added = 0, rate10 = 0; };   // url: so vindo da copia local
-    struct PfItem { Tab t; int idx; std::string body; bool ok; std::vector<PfRec> recs; };
+    struct PfItem { Tab t; int idx; std::string body; bool ok; std::vector<PfRec> recs; size_t seq = 0; };
     // le o corpo JSON de uma categoria em registros (funcao pura: roda em qualquer thread). false = nao e uma lista
     static bool parseCategoryRecs(Tab t, const std::string &body, std::vector<PfRec> &out) {
         size_t f = body.find_first_not_of(" \t\r\n\xEF\xBB\xBF");
@@ -498,7 +498,7 @@ struct App {
         curActive_ = false; cur_ = PfItem(); curItems_.clear(); curNames_.clear();
         return true;
     }
-    struct PfShared { std::atomic<bool> stop{false}, finished{false}; std::mutex m; std::deque<PfItem> q; size_t total = 0, done = 0; };
+    struct PfShared { std::atomic<bool> stop{false}, finished{false}; std::atomic<bool> ordered{false}; std::atomic<size_t> want{0}; std::mutex m; std::deque<PfItem> q; size_t total = 0, done = 0; };
     std::shared_ptr<PfShared> pfs_;
     std::thread pfTh_;
 
@@ -519,24 +519,36 @@ struct App {
             if (i < n[0]) jobs.push_back({Tab::Channels, (int)i, list.channelCats[i].id});
         }
         if (jobs.empty()) return;
-        auto sh = std::make_shared<PfShared>(); sh->total = jobs.size();
+        auto sh = std::make_shared<PfShared>(); sh->total = jobs.size(); sh->ordered = true;      // varias conexoes: a thread principal aplica na ORDEM dos pedidos
         pfs_ = sh;
         XtreamAcct acct = xt.acct; Platform *plat = &pf;
+        // 3 conexoes em paralelo (antes 1): o catalogo baixa ~3x mais rapido. Uma thread coordena e espera as outras.
         pfTh_ = std::thread([sh, jobs, acct, plat] {
             bgPrio();
-            for (const Job &j : jobs) {
-                while (!sh->stop) {                                // a thread principal e mais lenta que a rede: espera ela esvaziar a fila
-                    { std::lock_guard<std::mutex> l(sh->m); if (sh->q.size() < 3) break; }
-                    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            auto next = std::make_shared<std::atomic<size_t>>(0);
+            auto worker = [sh, jobs, acct, plat, next] {
+                bgPrio();
+                for (;;) {
+                    const size_t k = next->fetch_add(1);
+                    if (k >= jobs.size() || sh->stop) break;
+                    const Job &j = jobs[k];
+                    while (!sh->stop) {                                // a thread principal e mais lenta que a rede: espera ela esvaziar a fila
+                        { std::lock_guard<std::mutex> l(sh->m); if (sh->q.size() < 12 || k == sh->want.load()) break; }
+                        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                    }
+                    if (sh->stop) break;
+                    const char *action = j.t == Tab::Channels ? "get_live_streams" : j.t == Tab::Movies ? "get_vod_streams" : "get_series";
+                    PfItem it{j.t, j.idx, std::string(), false}; it.seq = k;
+                    try { it.ok = plat->httpGet(xtreamApi(acct, action, "category_id=" + j.id), it.body); } catch (...) { it.ok = false; }
+                    if (it.ok) { it.ok = parseCategoryRecs(j.t, it.body, it.recs); std::string().swap(it.body); }          // leitura pesada AQUI, fora da thread principal
+                    std::lock_guard<std::mutex> l(sh->m);
+                    sh->q.push_back(std::move(it));
                 }
-                if (sh->stop) break;
-                const char *action = j.t == Tab::Channels ? "get_live_streams" : j.t == Tab::Movies ? "get_vod_streams" : "get_series";
-                PfItem it{j.t, j.idx, std::string(), false};
-                try { it.ok = plat->httpGet(xtreamApi(acct, action, "category_id=" + j.id), it.body); } catch (...) { it.ok = false; }
-                if (it.ok) { it.ok = parseCategoryRecs(j.t, it.body, it.recs); std::string().swap(it.body); }          // leitura pesada AQUI, fora da thread principal
-                std::lock_guard<std::mutex> l(sh->m);
-                sh->q.push_back(std::move(it));
-            }
+            };
+            std::vector<std::thread> ws;
+            for (int w = 0; w < 2; w++) { try { ws.emplace_back(worker); } catch (...) {} }
+            worker();
+            for (auto &t : ws) t.join();
             sh->finished = true;
         });
     }
@@ -574,7 +586,15 @@ struct App {
             return true;
         }
         PfItem it; bool got = false;
-        { std::lock_guard<std::mutex> l(pfs_->m); if (!pfs_->q.empty()) { it = std::move(pfs_->q.front()); pfs_->q.pop_front(); got = true; } }
+        {
+            std::lock_guard<std::mutex> l(pfs_->m);
+            if (!pfs_->q.empty()) {
+                if (!pfs_->ordered) { it = std::move(pfs_->q.front()); pfs_->q.pop_front(); got = true; }
+                else {                                          // ordem dos pedidos (as conexoes em paralelo terminam fora de ordem)
+                    for (auto q = pfs_->q.begin(); q != pfs_->q.end(); ++q) if (q->seq == pfs_->want.load()) { it = std::move(*q); pfs_->q.erase(q); got = true; pfs_->want++; break; }
+                }
+            }
+        }
         if (!got) {
             if (pfs_->finished) {
                 bool empty; { std::lock_guard<std::mutex> l(pfs_->m); empty = pfs_->q.empty(); }      // (o lock tem que soltar ANTES do reset abaixo)
@@ -607,7 +627,7 @@ struct App {
     bool itemsFromCache_ = false;
     static constexpr size_t kItemsCacheMax = 40u << 20;      // maior que isso: nao grava (memoria do PS4)
     static constexpr long long kItemsBundled = 1;            // "hora" 1 = catalogo embutido no PKG (tools/mkcatalog.cpp)
-    static constexpr long kItemsCacheAgeSec = 24 * 3600;     // copia mais velha que 1 dia e ignorada (baixa de novo)
+    static constexpr long kItemsCacheAgeSec = 30L * 24 * 3600; // copia local vale 30 dias (a lista e conferida em segundo plano a cada abertura)
     static void icField(std::string &o, const std::string &v, size_t cap = 0) {
         size_t n = cap && v.size() > cap ? cap : v.size();
         if (n < v.size()) while (n > 0 && ((unsigned char)v[n] & 0xC0) == 0x80) n--;      // nao corta no meio de um caractere UTF-8
