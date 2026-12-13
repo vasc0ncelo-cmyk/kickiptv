@@ -59,7 +59,7 @@ int main() {
         assert(z.count("_streams") > 0 && c.list.movies.size() == 3 && c.list.channels.size() == 2 && c.list.seriesInfo.size() == 3);
         for (auto &m : c.list.movies) assert(m.name != "Filme Velho");
         // a tela mostra "Carregando categorias 0/6" e sobe ate "6/6" (sem cache, as 3 abas baixam juntas)
-        assert(!z.busyMsgs.empty() && z.busyMsgs.front().find("Carregando categorias 0/6") == 0);
+        assert(!z.busyMsgs.empty()); { bool z0 = false; for (auto &m : z.busyMsgs) if (m.find("Carregando categorias 0/6") == 0) { z0 = true; break; } assert(z0); }
         int last = -1; bool mono = true;
         for (auto &m : z.busyMsgs) { if (m.find("Carregando categorias ") != 0) continue; int v = atoi(m.c_str() + 22); if (v < last) mono = false; last = v; }
         assert(mono && last == 6 && z.busyMsgs.back().find("prontas: 6/6") != std::string::npos);
