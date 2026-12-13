@@ -118,6 +118,7 @@ struct App {
     XtState xt;
     XtreamAcct metaAcct;                                   // conta do painel para sinopse/nota (tambem com lista M3U comum)
     std::unordered_map<std::string, DetailMeta> metaCache; // "m:<id>" filmes, "s:<id>" series
+    bool prefetchBulk = false;                             // true = baixa o catalogo inteiro de cada aba (18 MB+) antes; false = uma categoria por vez (pequeno e rapido)
     bool prefetch = false;                                 // painel Xtream: baixa as categorias todas em segundo plano ao conectar
     int prefetchDeferFrames = 0;                           // apos conectar, espera antes de saturar a rede
     kickapi::Client kickClient;                            // token da API oficial da Kick (em cache)
@@ -457,6 +458,7 @@ struct App {
         catch (const std::bad_alloc &) { say("Memoria insuficiente para esta categoria"); curActive_ = false; cur_ = PfItem(); }
         if (!c.loaded) { c.loaded = true; }
         say(c.name + ": " + std::to_string(c.size()) + " itens");
+        if (prefetch) startPrefetch();                      // a categoria do usuario passou na frente; o resto continua, uma por vez, so o que falta
         return true;
     }
 
@@ -643,23 +645,25 @@ struct App {
         std::vector<Job> jobs;
         size_t n[3] = {list.channelCats.size(), list.movieCats.size(), list.seriesCats.size()};
         size_t mx = std::max(n[0], std::max(n[1], n[2]));
-        for (size_t i = 0; i < mx; i++) {                      // intercala as abas: a 1a categoria de cada uma chega logo
-            if (i < n[1]) jobs.push_back({Tab::Movies, (int)i, list.movieCats[i].id});
-            if (i < n[2]) jobs.push_back({Tab::Series, (int)i, list.seriesCats[i].id});
-            if (i < n[0]) jobs.push_back({Tab::Channels, (int)i, list.channelCats[i].id});
+        for (size_t i = 0; i < mx; i++) {                      // intercala as abas: a 1a categoria de cada uma chega logo (so as que faltam carregar)
+            if (i < n[1] && list.movieCats[i].unloaded()) jobs.push_back({Tab::Movies, (int)i, list.movieCats[i].id});
+            if (i < n[2] && list.seriesCats[i].unloaded()) jobs.push_back({Tab::Series, (int)i, list.seriesCats[i].id});
+            if (i < n[0] && list.channelCats[i].unloaded()) jobs.push_back({Tab::Channels, (int)i, list.channelCats[i].id});
         }
         if (jobs.empty()) return;
+        say("Carregando categorias 0/" + std::to_string(jobs.size()) + "...");
+        const bool bulk = prefetchBulk;
         auto sh = std::make_shared<PfShared>(); sh->total = jobs.size(); sh->ordered = true;      // varias conexoes: a thread principal aplica na ORDEM dos pedidos
         pfs_ = sh;
         XtreamAcct acct = xt.acct; Platform *plat = &pf;
         // 5 conexoes em paralelo (cada uma propria, fora da fila geral): o catalogo baixa ~5x mais rapido. Uma thread coordena e espera as outras.
-        pfTh_ = std::thread([sh, jobs, acct, plat] {
+        pfTh_ = std::thread([sh, jobs, acct, plat, bulk] {
             bgPrio();
             // FASE 1 (rapida): o painel responde o catalogo INTEIRO de cada aba num pedido so (sem category_id) e a app separa por categoria.
             // ~105 pedidos pequenos (cada um com ~0,4 s so de espera) viram 3 pedidos grandes. Se o painel nao aceitar, cai no modo antigo
             // (uma categoria por pedido) so para a aba que falhou.
             auto skip = std::make_shared<std::vector<char>>(jobs.size(), 0);
-            {
+            if (bulk) {
                 // As 3 abas baixam JUNTAS (3 conexoes, uma por aba): o tempo total vira o da aba maior (filmes), nao a soma das tres.
                 auto doTab = [&](Tab bt) {
                     bgPrio();
@@ -754,7 +758,7 @@ struct App {
         if (!pfs_ || !xt.active) return false;
         if (curActive_) {                                       // continua a categoria em andamento (fatia de ~10 ms)
             bool fin = applySlice(0.020);
-            if (fin) { say("Carregando catalogo... " + std::to_string(pfs_ ? pfs_->done : 0) + "/" + std::to_string(pfs_ ? pfs_->total : 0) + " categorias"); }
+            if (fin) { say("Carregando categorias " + std::to_string(pfs_ ? pfs_->done : 0) + "/" + std::to_string(pfs_ ? pfs_->total : 0) + "..."); }
             return true;
         }
         PfItem it; bool got = false;
@@ -788,7 +792,7 @@ struct App {
         Category &c = cv[it.idx];
         if (!c.unloaded()) return false;                        // o usuario ja abriu esta
         if (!it.ok) return false;                               // falhou: continua lazy (abre ao apertar X)
-        say("Carregando catalogo... " + std::to_string(pfs_->done) + "/" + std::to_string(pfs_->total) + " categorias");
+        say("Carregando categorias " + std::to_string(pfs_->done) + "/" + std::to_string(pfs_->total) + "...");
         cur_ = std::move(it); curPos_ = 0; curActive_ = true; curItems_.clear(); curNames_.clear();
         applySlice(0.020);
         return true;
