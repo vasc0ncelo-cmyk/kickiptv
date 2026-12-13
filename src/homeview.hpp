@@ -1,3 +1,4 @@
+#include <chrono>
 #pragma once
 // Inicio (incluido no fim de ui.hpp): carrossel, atalhos, lista IPTV e rodape de comandos / apoiar.
 // Layout em 1920x1080 (escala pela largura). Todas as animacoes sao por tempo (animT), nunca por quadro.
@@ -43,14 +44,19 @@ inline void UI::heroMatch() {
     if (!app.trendingGet(tr)) return;
     heroTrendFail_ = tr.empty();
     if (tr.empty() || p.movies.empty()) return;
-    if (heroIdxN_ != p.movies.size()) {                    // indice nome normalizado -> filme (refeito so quando o catalogo muda)
-        heroIdx_.clear(); heroIdxN_ = p.movies.size();
-        for (uint32_t i = 0; i < p.movies.size(); i++) {
+    if (heroIdxN_ > p.movies.size()) heroIdxN_ = 0;         // catalogo trocado por outro menor: refaz
+    if (heroIdxN_ == 0) heroIdx_.clear();
+    if (heroIdxN_ != p.movies.size()) {                    // indice nome normalizado -> filme: INCREMENTAL (so os filmes novos) e com limite de tempo por chamada.
+        // (Antes refazia o indice de TODOS os filmes a cada 2,5 s enquanto o catalogo chegava: parava a tela por varios segundos.)
+        const auto t0 = std::chrono::steady_clock::now();
+        for (uint32_t i = (uint32_t)heroIdxN_; i < p.movies.size(); i++) {
             const Entry &m = p.movies[i];
-            if (m.url.empty() || m.logo.size() < 8) continue;
-            std::string y, q, n = homeNorm(detailCleanTitle(m.name, &y, &q));
-            if (q == "CAM" || q == "TS" || q == "HDCAM") continue;
-            if (!n.empty() && !heroIdx_.count(n)) heroIdx_[n] = i;
+            heroIdxN_ = (size_t)i + 1;
+            if (!m.url.empty() && m.logo.size() >= 8) {
+                std::string y, q, n = homeNorm(detailCleanTitle(m.name, &y, &q));
+                if (q != "CAM" && q != "TS" && q != "HDCAM" && !n.empty() && !heroIdx_.count(n)) heroIdx_[n] = i;
+            }
+            if ((i & 127) == 0 && std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() > 0.006) break;
         }
     }
     heroMatchN_ = p.movies.size();
