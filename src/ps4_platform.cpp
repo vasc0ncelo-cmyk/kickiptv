@@ -533,6 +533,7 @@ struct NetClient {
 // Objetos globais com threads/rede ficam "vazados" de proposito (nunca destruidos): se o PS4 encerrar o processo pelo caminho normal
 // (exit), os destrutores nao ficam esperando thread presa em rede (travava o fechamento) nem chamam std::terminate com thread ativa.
 static NetClient &g_net = *new NetClient;
+static void releaseBgConnections();   // (definida junto de Ps4Platform) fecha as conexoes keep-alive do catalogo
 
 // HTTP do app -> libmpv stream_cb (khttp://). Sessao HTTP reaproveitada por stream.
 // Leitura em blocos de 1 MB (antes: 1 requisicao HTTP por leitura de 128 KB => ~350 KB/s). Sem thread extra: a leitura roda
@@ -638,6 +639,7 @@ static std::string kickUrlHost(const char *u) {
 static void *kickMpvOpen(void * /*ud*/, const char *url0, uint64_t *size_out) {
     if (!url0 || !*url0) { trace("mpv-open-url-vazia"); return nullptr; }
     if (!strncmp(url0, "kicklive://", 11)) return kickLiveOpen(size_out);
+    releaseBgConnections();                                    // sem conexoes do catalogo abertas no painel (limite por usuario)
     const std::string urlEnc = kickEncodeUrl(url0);
     const char *url = urlEnc.c_str();
     { char tb[240]; snprintf(tb, sizeof tb, "mpv-open host=%s len=%zu%s vod=%d", kickUrlHost(url).c_str(), urlEnc.size(), urlEnc != url0 ? " (codificada)" : "", urlIsVodMedia(url) ? 1 : 0); trace(tb); }
@@ -899,7 +901,20 @@ static std::atomic<bool> g_quitting{false};
 static bool g_recentsDirty = false;                // o video comecou: ao voltar ao menu, atualiza "Assistido recentemente"
 
 // ---------- Plataforma ----------
+// Conexoes keep-alive do catalogo (uma por "slot"). Ficam abertas entre pedidos; quem vai abrir um VIDEO as fecha (releaseBgConnections):
+// o painel limita as conexoes por usuario e o 1o pedido do video esperava atras delas (no log: 25 s; sem elas: 1,5 s).
+static const int kBgSlots = 6;
+struct BgSlots { NetClient::Session sess[kBgSlots]; std::mutex mx[kBgSlots]; };
+static BgSlots &bgSlots() { static BgSlots *b = new BgSlots; return *b; }
+static void releaseBgConnections() {
+    BgSlots &b = bgSlots();
+    for (int i = 0; i < kBgSlots; i++) {
+        std::unique_lock<std::mutex> lk(b.mx[i], std::try_to_lock);      // slot em uso agora: a thread dele larga sozinha (FgHold) e nao bloqueamos a tela
+        if (lk.owns_lock()) g_net.closeSession(b.sess[i]);
+    }
+}
 struct Ps4Platform : Platform {
+    void releaseIdleConnections() override { releaseBgConnections(); }
     App *app = nullptr;
     std::string pendingText;                 // texto digitado no teclado na tela (@streamer ou link M3U)
     bool hasPendingText = false;
@@ -918,9 +933,9 @@ struct Ps4Platform : Platform {
         // Antes as ~100 categorias baixavam uma por vez atras de todo o resto (~135 s); assim baixam varias juntas e o seu clique
         // (categoria, filme, serie) nunca espera atras do catalogo.
         if (isBgThread() && url.find("player_api.php") != std::string::npos) {
-            static const int kSlots = 6;
-            static NetClient::Session sess[kSlots];
-            static std::mutex smx[kSlots];
+            static const int kSlots = kBgSlots;
+            NetClient::Session *sess = bgSlots().sess;
+            std::mutex *smx = bgSlots().mx;
             static std::atomic<int> nextSlot{0};
             thread_local int slot = -1;
             if (slot < 0) slot = nextSlot.fetch_add(1) % kSlots;
@@ -5635,7 +5650,7 @@ int main() {
                 return false;
             };
             trace("player-start");
-            { FgHold holdNet; player.start(url, title); }     // o segundo plano nao inicia downloads enquanto o video abre
+            { FgHold holdNet; releaseBgConnections(); player.start(url, title); }     // o segundo plano nao inicia downloads enquanto o video abre
             player.quietWait = false; player.waitLabel.clear();   // so vale para esta abertura
             g_reconnectBg.clear(); g_reconnectBg.shrink_to_fit();
             if (player.cancelled) { player.cancelled = false; mode = Mode::Menu; dirty = true; trace("player-cancelado"); continue; }

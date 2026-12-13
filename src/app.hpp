@@ -19,6 +19,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <map>
+#include <set>
 #include <functional>
 #include <new>
 #include <cstdio>
@@ -90,6 +91,7 @@ struct Platform {
     virtual bool httpApi(const char * /*method*/, const std::string & /*url*/, const std::string & /*authHeader*/, const std::string & /*body*/,
                          std::string & /*out*/, int & /*status*/) { return false; }
     virtual std::string lastBodyHead() { return ""; }                                // primeiros bytes da ultima lista baixada (para mostrar o que o provedor respondeu)
+    virtual void releaseIdleConnections() {}                                        // fecha conexoes ociosas do painel (o painel limita conexoes por usuario: o video espera atras delas)
     virtual int lastHttpStatus() { return 0; }                                       // status HTTP da ultima consulta (0 = sem resposta)
     virtual std::string loadSetting(const std::string &) { return ""; }              // dados guardados (ex.: "m3u", "kick")
     virtual void saveSetting(const std::string &, const std::string &) {}
@@ -527,7 +529,7 @@ struct App {
         };
         progress(false);
 
-        struct TabJob { Tab t = Tab::Channels; std::atomic<bool> fin{false}; bool ok = false; bool started = false; bool applied = false; std::map<std::string, std::vector<PfRec>> by; };
+        struct TabJob { Tab t = Tab::Channels; std::atomic<bool> fin{false}; bool ok = false; bool started = false; bool applied = false; std::map<std::string, std::vector<PfRec>> by; std::set<std::string> failed; };
         TabJob jobs[3];
         const Tab tabs[3] = {Tab::Channels, Tab::Movies, Tab::Series};      // canais primeiro (lista pequena: aparece em poucos segundos)
         auto catsOf = [&](Tab t) -> std::vector<Category> & { return t == Tab::Channels ? list.channelCats : t == Tab::Movies ? list.movieCats : list.seriesCats; };
@@ -554,7 +556,29 @@ struct App {
                         for (const auto &id : ids) if (jb->by.count(id)) matched++;
                         if (items == 0 || matched == 0) ok = false;
                     }
-                    if (!ok) jb->by.clear();
+                    if (!ok) {
+                        // Plano B (o painel nao entregou o catalogo da aba num pedido so): uma categoria por pedido, mas 2 conexoes juntas nesta aba
+                        // (antes: uma de cada vez na thread principal, ~3 s por categoria). Falhou alguma: a principal tenta de novo so ela.
+                        jb->by.clear();
+                        auto next = std::make_shared<std::atomic<size_t>>(0);
+                        auto mx = std::make_shared<std::mutex>();
+                        auto work = [jb, t, action, acct, plat, ids, next, mx] {
+                            for (;;) {
+                                const size_t k = next->fetch_add(1);
+                                if (k >= ids.size()) break;
+                                std::string b; std::vector<PfRec> recs; bool ok2 = false;
+                                try { ok2 = plat->httpGet(xtreamApi(acct, action, "category_id=" + ids[k]), b); } catch (...) { ok2 = false; }
+                                if (ok2) { try { ok2 = parseCategoryRecs(t, b, recs); } catch (...) { ok2 = false; } }
+                                std::lock_guard<std::mutex> l(*mx);
+                                if (ok2) jb->by[ids[k]] = std::move(recs); else jb->failed.insert(ids[k]);
+                            }
+                        };
+                        std::thread w2;
+                        try { w2 = std::thread([work] { bgPrio(); work(); }); } catch (...) {}
+                        work();
+                        if (w2.joinable()) w2.join();
+                        ok = true;
+                    }
                     jb->ok = ok;
                     jb->fin = true;
                 });
@@ -563,13 +587,14 @@ struct App {
         }
         auto applyTab = [&](TabJob &j) {
             std::vector<Category> &cv = catsOf(j.t);
-            if (!j.ok) {                                              // pedido grande falhou: uma categoria por pedido (so esta aba)
+            if (!j.ok) {                                              // nem a thread subiu: uma categoria por pedido na principal
                 for (int i = 0; i < (int)cv.size(); i++) { ensureCategory(j.t, i); ++done; progress(false); }
                 return;
             }
             for (int i = 0; i < (int)cv.size(); i++) {
                 Category &c = cv[i];
                 if (!c.unloaded()) { ++done; progress(false); continue; }
+                if (j.failed.count(c.id)) { ensureCategory(j.t, i); ++done; progress(false); continue; }     // esta falhou la: tenta de novo aqui
                 auto it = j.by.find(c.id);
                 if (it == j.by.end() || it->second.empty()) { c.loaded = true; ++done; progress(false); continue; }
                 cur_ = PfItem{j.t, i, std::string(), true, std::move(it->second)};
@@ -595,6 +620,7 @@ struct App {
             } else lastDraw = std::chrono::steady_clock::now();
         }
         for (auto &t : th) if (t.joinable()) t.join();
+        pf.releaseIdleConnections();                                 // as conexoes do download ficavam abertas e o painel deixava o 1o pedido do video esperando (25 s no log)
         say("Categorias prontas: " + std::to_string(total) + "/" + std::to_string(total));
         pf.busy("Categorias prontas: " + std::to_string(total) + "/" + std::to_string(total));
         return true;

@@ -892,8 +892,8 @@ bool play(const std::string &url, bool live, long long startSec) {
     // IMPORTANTE: nao segurar g_mx enquanto o demuxer le via stream_cb
 
     bool gotLoaded = false, gotFail = false;
-    // Canal/live: ~8 s (falha rapido em link morto). Filme/serie: ~25 s: o servidor pode entregar so ~0,5 MB/s e o mpv precisa de alguns MB para abrir.
-    const int openIters = live ? 80 : 250;
+    // Canal/live: ~8 s (falha rapido em link morto). Filme/serie: ~45 s: o servidor pode entregar so ~0,5 MB/s e o mpv precisa de alguns MB para abrir.
+    const int openIters = live ? 80 : 450;
     for (int i = 0; i < openIters && !gotLoaded && !gotFail; i++) {
         std::lock_guard<std::mutex> lk(g_mx);
         if (!g_mpv) return false;
