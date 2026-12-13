@@ -158,7 +158,22 @@ jobs:
             done
           fi
           if [ "$OK" != 1 ] || [ ! -s assets/kickiptv_xtitems.dat ]; then
-            echo "::warning::CATALOGO NAO GERADO (veja a resposta do painel acima). O PKG sai sem catalogo embutido."; rm -rf assets; exit 0
+            rm -rf assets
+            if [ -s catalog/kickiptv_xtitems.dat ]; then
+              # Plano B: catalogo salvo do proprio PS4 (pasta catalog/ do repositorio). Vira "embutido" (hora = 1) e vale sempre no app.
+              echo "usando o catalogo salvo em catalog/ (o painel nao responde ao GitHub)"
+              mkdir -p assets
+              python3 - <<'PY'
+          d = open("catalog/kickiptv_xtitems.dat", "rb").read()
+          assert d.startswith(b"XI1\n")
+          p1 = d.index(b"\n", 4); p2 = d.index(b"\n", p1 + 1)
+          open("assets/kickiptv_xtitems.dat", "wb").write(d[:p1 + 1] + b"1" + d[p2:])
+          PY
+              [ -s catalog/kickiptv_xtcats.dat ] && cp catalog/kickiptv_xtcats.dat assets/ || true
+              ls -l assets
+              exit 0
+            fi
+            echo "::warning::CATALOGO NAO GERADO (veja a resposta do painel acima) e nao ha catalog/kickiptv_xtitems.dat. O PKG sai sem catalogo embutido."; exit 0
           fi
           ls -l assets
       - name: Chave do TMDB para as logos (segredo TMDB_KEY, opcional)
