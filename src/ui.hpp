@@ -859,8 +859,8 @@ struct UI {
             if (!m3uUrl.empty() && i == 0 && urls.size() == 1) break;
         }
         if (ok) {
-            // Preenche itens de todas as categorias com progresso 0/N no rodape; depois abrir nao baixa de novo.
-            app.fillAllCategoriesProgress();
+            // NAO baixa o catalogo aqui (antes: ~65 s com a tela travada). As categorias ja estao na tela; os itens chegam em SEGUNDO PLANO
+            // (App::startPrefetch, conexoes proprias) e uma categoria que o usuario abrir antes disso baixa so ela (ensureCategory, ~1 pedido).
             resetBrowse();
         }
     }

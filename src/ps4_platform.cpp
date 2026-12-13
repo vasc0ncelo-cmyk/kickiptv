@@ -464,7 +464,7 @@ struct NetClient {
     // GET de um trecho [from, to] (inclusive) reaproveitando a conexao de 's' (so UMA thread por sessao). Devolve false em erro de rede.
     // 'status': 206 = ok | 416 = alem do fim | 200 = o servidor ignorou o Range (nao le o resto: derruba a conexao).
     std::string lastErrInfo; int lastRetryAfter = 0;         // ultimo erro HTTP (>=400) visto em getRange
-    bool getRange(Session &s, const std::string &url, uint64_t from, uint64_t to, std::string &body, int &status, uint64_t *total = nullptr) {
+    bool getRange(Session &s, const std::string &url, uint64_t from, uint64_t to, std::string &body, int &status, uint64_t *total = nullptr, const std::atomic<bool> *cancel = nullptr) {
         bgYield(); FgScope fgs_;
         std::lock_guard<std::recursive_mutex> httpLk(httpMx);
         for (int attempt = 0; attempt < 2; attempt++) {
@@ -515,6 +515,7 @@ struct NetClient {
                             if (n < 0) { ok = clean = false; break; }
                             if (n == 0) break;
                             body.append(buf.data(), (size_t)n);
+                            if (cancel && cancel->load()) { ok = clean = false; break; }          // o mpv pediu para parar: larga o pedido grande JA (o proximo video nao espera)
                             if (body.size() >= want && (status == 200 || body.size() > want + 4096)) { clean = false; break; }   // resposta maior que o pedido: nao reaproveita
                         }
                     }
@@ -523,7 +524,7 @@ struct NetClient {
             }
             if (ok) { if (!clean) closeSession(s); if (body.size() > want) body.resize(want); return true; }
             closeSession(s);
-            if (fresh) return false;                                            // ja era conexao nova: falha de verdade
+            if (fresh || (cancel && cancel->load())) return false;              // conexao nova (falha de verdade) ou cancelado
         }
         return false;
     }
@@ -550,6 +551,7 @@ struct KickMpvStream {
     uint64_t abs = 0;          // posicao propria no StreamBuf do alimentador
     std::shared_ptr<struct LiveHttp> lh;   // canal ao vivo (MPEG-TS cru): conexao continua, sem tamanho e sem seek
     std::atomic<bool> cancelled{false};    // o mpv pediu para abortar: a leitura bloqueada volta na hora
+    double bps = 0;                        // velocidade medida do servidor (bytes/s): decide o tamanho do proximo pedido
     std::shared_ptr<struct TailPre> tail;  // final do arquivo baixado em paralelo (MP4 com o "moov" no fim: abre em 1 pedido, nao em 4 em fila)
 };
 // Final do arquivo (ate 8 MB) baixado numa thread propria, ENQUANTO o mpv le o comeco. Muitos filmes/series em MP4 tem o indice (moov) no fim:
@@ -611,6 +613,7 @@ static const uint64_t kMpvChunk = 2 * 1024 * 1024;     // (legado)
 static const uint64_t kMpvFirst = 256ull << 10;         // 256 KiB: 1o quadro o mais rapido possivel
 static const uint64_t kMpvSeq = 12ull << 20;            // leitura em sequencia
 static const uint64_t kMpvSeek = 6ull << 20;            // depois de um salto (usuario avancou/voltou)
+static const uint64_t kMpvProbe = 1ull << 20;           // 1o pedido depois do comeco (sem velocidade medida) e minimo dos pedidos
 static const uint64_t kMpvTailWin = 12ull << 20;        // perto do fim do arquivo (indice "moov" do MP4): baixa ate o fim num pedido so
 
 
@@ -817,14 +820,28 @@ static int64_t kickMpvRead(void *cookie, uint64_t offset, char *buf, uint64_t n)
         if (!s->opened) { if (!g_net.openSession(s->sess, s->url)) return -1; s->opened = true; }
         // Tamanho do pedido: perto do fim do arquivo = ate o fim (indice do MP4, 1 pedido); em sequencia = grande; depois de um salto = medio.
         const bool toTail = s->size > 0 && offset < s->size && s->size - offset <= kMpvTailWin;
-        uint64_t len = kMpvSeek;
+        // Tamanho ADAPTATIVO: o mpv so recebe bytes quando o pedido TERMINA. Pedido fixo de 12 MB num servidor de ~0,5 MB/s levava >20 s
+        // (o app desistia aos 8 s: "loading failed"). Agora o pedido dura ~2 s: 1 MB sem medida; depois velocidade*2 s (entre 1 MB e o teto).
+        const bool seq = offset == s->head.size() || offset == s->cacheOff + s->cache.size();
+        const uint64_t cap = seq ? kMpvSeq : kMpvSeek;
+        uint64_t len = kMpvProbe;
+        if (s->bps > 0) { len = (uint64_t)(s->bps * 2.0); if (len < kMpvProbe) len = kMpvProbe; if (len > cap) len = cap; }
         if (toTail) len = s->size - offset;
-        else if (offset == s->head.size() || offset == s->cacheOff + s->cache.size()) len = kMpvSeq;
         std::string body; int st = 0; uint64_t total = 0; bool ok = false;
         for (int attempt = 0; attempt < 3 && !ok; attempt++) {
             body.clear(); st = 0; total = 0;
-            if (g_net.getRange(s->sess, s->url, offset, offset + len - 1, body, st, &total) && (st == 206 || st == 416 || (st == 200 && offset == 0))) { ok = true; break; }
+            const auto tq0 = std::chrono::steady_clock::now();
+            const bool got = g_net.getRange(s->sess, s->url, offset, offset + len - 1, body, st, &total, &s->cancelled);
+            if (got && (st == 206 || st == 416 || (st == 200 && offset == 0))) {
+                ok = true;
+                const double dt = std::chrono::duration<double>(std::chrono::steady_clock::now() - tq0).count();
+                if (dt > 0.05 && body.size() >= 64 * 1024) { const double v = (double)body.size() / dt; s->bps = s->bps > 0 ? s->bps * 0.5 + v * 0.5 : v; }
+                break;
+            }
             if (s->cancelled.load()) return -1;
+            { char tb[200]; snprintf(tb, sizeof tb, "mpv-read-falhou off=%llu len=%llu got=%d http=%d bytes=%zu tentativa=%d %s", (unsigned long long)offset, (unsigned long long)len, got ? 1 : 0, st, body.size(), attempt + 1, st >= 400 ? g_net.lastErrInfo.c_str() : ""); trace(tb); }
+            if (st == 429 || st == 503) { int w = g_net.lastRetryAfter > 0 ? g_net.lastRetryAfter : 1; if (w > 3) w = 3; for (int k = 0; k < w * 20 && !s->cancelled.load(); k++) sceKernelUsleep(50000); }
+            if (!toTail && len > kMpvProbe) { len /= 3; if (len < kMpvProbe) len = kMpvProbe; }          // pedido grande falhou: tenta menor
             g_net.closeSession(s->sess); s->opened = false;
             if (!g_net.openSession(s->sess, s->url)) return -1;
             s->opened = true;
@@ -4336,7 +4353,7 @@ int main() {
     app.heroInfoEnabled = true;
     app.tmdbKey = tmdbKey();
     app.xtLog = [](const std::string &m) { trace(m.c_str()); };         // diagnostico: tempo de cada categoria / conexao ao painel
-    app.prefetch = false;                      // itens: fillAllCategoriesProgress na abertura (0/N no rodape)
+    app.prefetch = true;                       // itens de canais/filmes/series: baixam em SEGUNDO PLANO logo apos as categorias (a tela nunca trava)
     pf.app = &app;
     UI ui(app);
     if (fileExists("/data/kickiptv_sem_efeitos")) { ui.fxMax = 0; ui.fxLevel = 0; trace("efeitos: desligados (/data/kickiptv_sem_efeitos)"); }
