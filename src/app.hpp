@@ -202,8 +202,11 @@ struct App {
         // catalogo-copia (xtitems) continua desligada. Com prefetch=true: baixa o catalogo em 2o plano
         // para a categoria ja abrir com os itens (sem "Carregando..." ao clicar).
         itemsFromCache_ = false;
-        if (prefetch && startItemsCache()) prefetchDeferFrames = 0;
-        else prefetchDeferFrames = 0;   // itens sobem em fillAllCategoriesProgress na abertura
+        // Categorias E itens (canais, filmes, series) vem sempre do painel (player_api.php). startItemsCache() esta desligada (devolve false),
+        // entao com prefetch=true o download do catalogo comeca em segundo plano apos alguns quadros (prefetchMaybeStart -> startPrefetch).
+        // Com prefetch=false (app no PS4) os itens sobem em fillAllCategoriesProgress na abertura.
+        prefetchDeferFrames = 0;
+        if (prefetch && !startItemsCache()) startPrefetch();   // CORRECAO-PREFETCH-V2: inicia na hora, sem esperar quadros
         say("Painel IPTV: " + std::to_string(list.channelCats.size()) + " categorias de canais | " +
             std::to_string(list.movieCats.size()) + " de filmes | " + std::to_string(list.seriesCats.size()) + " de series");
     }
@@ -532,6 +535,12 @@ struct App {
                 }
             } catch (...) { bulkOk = false; }
             std::string().swap(body);
+            if (bulkOk) {                                   // vazio ou sem nenhum category_id conhecido: nao confia, pede categoria por categoria
+                size_t items = 0, matched = 0;
+                for (auto &kv : by) items += kv.second.size();
+                for (const auto &c : cv) if (by.count(c.id)) matched++;
+                if (items == 0 || matched == 0) bulkOk = false;
+            }
             if (!bulkOk) {
                 for (int i = 0; i < (int)cv.size(); i++) {
                     ensureCategory(t, i);
