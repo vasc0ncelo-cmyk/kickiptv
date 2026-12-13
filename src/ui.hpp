@@ -841,9 +841,6 @@ struct UI {
         if (urls.empty()) { app.say("Nenhuma lista configurada"); return; }
         m3uUrl = urls[0];
         app.pf.saveSetting("m3u", m3uUrl);
-        app.srcMode = "iptv";
-        try { app.pf.saveSetting("srcmode", "iptv"); } catch (...) {}
-        app.addonMode = false;
         app.say("Carregando categorias...");
         app.pf.busy("Carregando categorias...");   // redesenha o menu com a mensagem antes da rede
         bool ok = false;
