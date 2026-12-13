@@ -608,7 +608,7 @@ static bool kickLooksLikeHtml(const std::string &b) {
 }
 static const uint64_t kMpvChunk = 2 * 1024 * 1024;     // (legado)
 // O painel demora ~3 s para responder CADA pedido (o tempo quase nao depende do tamanho): poucos pedidos GRANDES abrem o video bem mais rapido.
-static const uint64_t kMpvFirst = 6ull << 20;           // 1o pedido (cabecalho + o comeco do video: normalmente ja basta para mostrar o 1o quadro)
+static const uint64_t kMpvFirst = 1ull << 20;           // 1o pedido pequeno: 1o quadro mais rapido (antes 6 MiB demorava dezenas de s)
 static const uint64_t kMpvSeq = 12ull << 20;            // leitura em sequencia
 static const uint64_t kMpvSeek = 6ull << 20;            // depois de um salto (usuario avancou/voltou)
 static const uint64_t kMpvTailWin = 12ull << 20;        // perto do fim do arquivo (indice "moov" do MP4): baixa ate o fim num pedido so
@@ -732,8 +732,8 @@ static void *kickMpvOpen(void * /*ud*/, const char *url0, uint64_t *size_out) {
         got = g_net.getRange(s->sess, s->url, 0, kMpvFirst - 1, tip, st, &total);
         { char tb[120]; snprintf(tb, sizeof tb, "mpv-open-429-retry got=%d http=%d bytes=%zu", got ? 1 : 0, st, tip.size()); trace(tb); }
     }
-    for (int rt = 0; rt < 3 && got && (st == 503 || st == 502 || st == 504) && !s->cancelled.load(); rt++) {      // painel ocupado: ate 3 novas tentativas (0,6 / 1,2 / 2 s) na mesma conexao
-        sceKernelUsleep(rt == 0 ? 600000 : rt == 1 ? 1200000 : 2000000);
+    for (int rt = 0; rt < 1 && got && (st == 503 || st == 502 || st == 504) && !s->cancelled.load(); rt++) {      // uma retentativa curta (evita +3-4 s em link morto)
+        sceKernelUsleep(400000);
         tip.clear(); st = 0; total = 0;
         got = g_net.getRange(s->sess, s->url, 0, kMpvFirst - 1, tip, st, &total);
         { char tb[120]; snprintf(tb, sizeof tb, "mpv-open-%d-retry%d got=%d http=%d bytes=%zu", st, rt + 1, got ? 1 : 0, st, tip.size()); trace(tb); }
@@ -4336,7 +4336,7 @@ int main() {
     app.heroInfoEnabled = true;
     app.tmdbKey = tmdbKey();
     app.xtLog = [](const std::string &m) { trace(m.c_str()); };         // diagnostico: tempo de cada categoria / conexao ao painel
-    app.prefetch = true;                       // painel Xtream: baixa o catalogo todo em segundo plano ao conectar
+    app.prefetch = false;                      // sob demanda: so categorias no login; itens ao abrir a categoria (rapido)
     pf.app = &app;
     UI ui(app);
     if (fileExists("/data/kickiptv_sem_efeitos")) { ui.fxMax = 0; ui.fxLevel = 0; trace("efeitos: desligados (/data/kickiptv_sem_efeitos)"); }

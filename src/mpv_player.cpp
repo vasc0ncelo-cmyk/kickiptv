@@ -719,13 +719,13 @@ bool boot() {
     mpv_set_option_string(g_mpv, "cache", "yes");
     mpv_set_option_string(g_mpv, "demuxer-max-bytes", "48MiB");
     mpv_set_option_string(g_mpv, "demuxer-max-back-bytes", "6MiB");
-    mpv_set_option_string(g_mpv, "demuxer-readahead-secs", "45");
-    mpv_set_option_string(g_mpv, "cache-secs", "45");
+    mpv_set_option_string(g_mpv, "demuxer-readahead-secs", "8");
+    mpv_set_option_string(g_mpv, "cache-secs", "8");
     mpv_set_option_string(g_mpv, "stream-buffer-size", "2MiB");
     mpv_set_option_string(g_mpv, "cache-pause", "yes");
     mpv_set_option_string(g_mpv, "cache-pause-initial", "no");
     mpv_set_option_string(g_mpv, "cache-pause-wait", "2");
-    mpv_set_option_string(g_mpv, "network-timeout", "20");
+    mpv_set_option_string(g_mpv, "network-timeout", "12");
     mpv_set_option_string(g_mpv, "force-seekable", "yes");
     // ---- AUDIO ----
     mpv_set_option_string(g_mpv, "audio-channels", "stereo");
@@ -735,7 +735,7 @@ bool boot() {
     mpv_set_option_string(g_mpv, "gapless-audio", "no");          // cada episodio reabre o audio do zero (o mesmo caminho do 1o play), em vez de reaproveitar o dispositivo do anterior
     {
         // Nao trava a abertura: espera no maximo 2 s pelo teste (que ja deve ter rodado em segundo plano desde o inicio do app).
-        const bool sdlOk = sdlAudioWait(2000) == SDL_ST_OK;
+        const bool sdlOk = sdlAudioWait(500) == SDL_ST_OK;
         mpv_set_option_string(g_mpv, "ao", sdlOk ? "sdl,null" : "null");
         g_aoUpgrade = !sdlOk;      // sem som por enquanto: troca para sdl em execucao quando o teste passar
         tr(sdlOk ? "mpv-ao=sdl" : "mpv-ao=null (SDL ainda nao pronto: o som liga sozinho quando ficar)");
@@ -892,7 +892,7 @@ bool play(const std::string &url, bool live, long long startSec) {
     // IMPORTANTE: nao segurar g_mx enquanto o demuxer le via stream_cb
 
     bool gotLoaded = false, gotFail = false;
-    for (int i = 0; i < 400 && !gotLoaded && !gotFail; i++) {
+    for (int i = 0; i < 120 && !gotLoaded && !gotFail; i++) {   // max ~12 s (antes 40 s) para abrir; falha rapido em link morto
         std::lock_guard<std::mutex> lk(g_mx);
         if (!g_mpv) return false;
         mpv_event *ev = mpv_wait_event(g_mpv, 0.1);

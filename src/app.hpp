@@ -199,8 +199,9 @@ struct App {
         // Copia local do catalogo (itens de todas as categorias): abre o app com TUDO pronto em poucos segundos, sem rede.
         // Sem copia valida: baixa em segundo plano como antes (e grava a copia quando terminar).
         itemsFromCache_ = false;
-        if (prefetch && startItemsCache()) prefetchDeferFrames = 0;
-        else prefetchDeferFrames = prefetch ? 30 : 0;   // prefetch so se pedido (padrao OFF = categorias sob demanda, rapido)
+        // Sem copia local nem bulk do catalogo: categorias na hora; itens ao abrir cada categoria.
+        prefetchDeferFrames = 0;
+        itemsFromCache_ = false;
         say("Painel IPTV: " + std::to_string(list.channelCats.size()) + " categorias de canais | " +
             std::to_string(list.movieCats.size()) + " de filmes | " + std::to_string(list.seriesCats.size()) + " de series");
     }
@@ -680,6 +681,7 @@ struct App {
     }
     void invalidateItemsCache() { try { pf.saveBlob("xtitems", ""); } catch (...) {} }
     void saveItemsCache() {
+        return; // catalogo-copia desligada: nao grava xtitems (pedido: carregar direto da rede sob demanda)
         if (!xt.active || !xt.acct.valid()) return;
         try {
             std::string o = "XI1\n" + xtCatCacheKey(xt.acct) + "\n" + std::to_string((long long)time(nullptr)) + "\n";
@@ -714,6 +716,8 @@ struct App {
     }
     // Poe o catalogo da copia local na fila do prefetch (uma thread le o arquivo; a principal monta a lista em fatias). true = iniciou.
     bool startItemsCache() {
+        return false; // catalogo-copia desligada: nao le xtitems
+
         if (!xt.active || list.channelCats.size() + list.movieCats.size() + list.seriesCats.size() == 0) return false;
         if (pf.localFileExists("/data/kickiptv_sem_copia")) { if (xtLog) xtLog("catalogo-copia-ignorada: /data/kickiptv_sem_copia"); return false; }    // arquivo vazio = sempre baixa o catalogo da rede
         std::string blob;
