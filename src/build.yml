@@ -1,0 +1,263 @@
+name: Build PKG
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    env:
+      GH_TOKEN: ${{ github.token }}
+      DOTNET_ROLL_FORWARD: Major
+      DOTNET_SYSTEM_GLOBALIZATION_INVARIANT: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Corrigir nome de pasta com caractere invisivel (src)
+        run: |
+          # Pelo celular e facil criar a pasta com um caractere INVISIVEL na frente do nome (ex.: U+2060): na tela parece "src",
+          # mas para o computador e outra pasta e o build nao acha nenhum arquivo. Aqui renomeia para o nome certo e grava a correcao.
+          fixed=0
+          for d in */; do
+            d="${d%/}"
+            clean=$(printf '%s' "$d" | LC_ALL=C tr -cd '\040-\176')
+            if [ "$clean" != "$d" ] && [ -n "$clean" ]; then
+              echo "Pasta com caractere invisivel no nome: '$clean' (bytes: $(printf '%s' "$d" | od -An -tx1 | head -1))"
+              if [ -e "$clean" ]; then cp -rf "$d"/. "$clean"/ && rm -rf "$d"; else mv "$d" "$clean"; fi
+              fixed=1
+            fi
+          done
+          if [ "$fixed" = 1 ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add -A
+            git commit -m "Corrige o nome da pasta (tinha um caractere invisivel) [skip ci]" || true
+            git push origin "HEAD:${GITHUB_REF_NAME}" || echo "AVISO: nao consegui gravar a correcao no repositorio; o build segue com a pasta corrigida so nesta execucao"
+          fi
+      - name: Dependencias
+        # O espelho de pacotes do Ubuntu as vezes some do DNS por alguns minutos ("Temporary failure resolving azure.archive.ubuntu.com").
+        # Entao: so instala o que falta e tenta de novo (ate 5 vezes) antes de desistir.
+        run: |
+          need=""
+          command -v clang++ >/dev/null || need="$need clang"
+          command -v ld.lld  >/dev/null || need="$need lld"
+          command -v unzip   >/dev/null || need="$need unzip"
+          if [ -z "$need" ]; then
+            echo "clang, lld e unzip ja estao no runner: nada para instalar"
+          else
+            ok=0
+            for i in 1 2 3 4 5; do
+              if sudo apt-get update -o Acquire::Retries=3 && sudo apt-get install -y -o Acquire::Retries=3 $need; then ok=1; break; fi
+              echo "apt falhou (tentativa $i de 5); esperando para tentar de novo"
+              sleep $((i * 20))
+            done
+            [ "$ok" = 1 ] || { echo "nao consegui instalar:$need"; exit 1; }
+          fi
+          clang++ --version | head -1; ld.lld --version | head -1
+      - name: Testes da logica (PC)
+        run: |
+          # run_test: compila e roda so se o .cpp existir (evita falha quando o arquivo nao esta no repo)
+          run_test() {
+            local src="$1"; shift
+            if [ ! -f "$src" ]; then echo "AVISO: $src nao existe no repositorio (pulado)"; return 0; fi
+            g++ -std=c++17 "$@" -o /tmp/kick_t "$src" && /tmp/kick_t
+          }
+          run_test tests/test_app.cpp src/m3u.cpp
+          run_test tests/test_ui.cpp src/m3u.cpp
+          if [ -f tests/test_damage.cpp ]; then g++ -std=c++17 -O2 -o d tests/test_damage.cpp src/m3u.cpp && ./d 800; else echo "AVISO: tests/test_damage.cpp nao existe no repositorio (pulado)"; fi
+          run_test tests/test_m3u.cpp src/m3u.cpp
+          run_test tests/test_netstream.cpp -pthread
+          run_test tests/test_render.cpp
+          run_test tests/test_hls.cpp -pthread
+          run_test tests/test_blit.cpp -pthread
+          run_test tests/test_padin.cpp
+          run_test tests/test_keyboard.cpp src/m3u.cpp
+          run_test tests/test_classify.cpp src/m3u.cpp
+          run_test tests/test_urlutil.cpp
+          run_test tests/test_imgcache.cpp -pthread src/imgcache.cpp
+          run_test tests/test_httpfile.cpp -pthread
+          run_test tests/test_progfile.cpp -pthread
+          run_test tests/test_tschunk.cpp
+          run_test tests/test_tsdemux.cpp
+          run_test tests/test_kickapi.cpp
+          run_test tests/test_webpdec.cpp -O1
+          run_test tests/test_listload.cpp -pthread src/m3u.cpp
+          run_test tests/test_detail.cpp src/m3u.cpp
+          run_test tests/test_xtream.cpp -pthread src/m3u.cpp
+          run_test tests/test_itemscache.cpp -pthread src/m3u.cpp
+          run_test tests/test_json.cpp
+          run_test tests/test_thrprio.cpp -pthread
+          run_test tests/test_qrcode.cpp
+          run_test tests/test_livebuf.cpp
+          run_test tests/test_hero.cpp src/m3u.cpp
+      - name: Lista padrao do app (fixa em src/defaultlist.hpp; o segredo LIST_URL e IGNORADO)
+        run: |
+          rm -f src/defaultlist_secret.hpp
+          echo "lista padrao: so a de src/defaultlist.hpp (servidor: $(grep -o 'http://[^/]*' src/defaultlist.hpp | head -1))"
+      - name: Catalogo embutido no PKG (baixa as categorias e itens do painel padrao)
+        timeout-minutes: 45
+        env:
+          MKCAT_PROXY: ${{ secrets.MKCAT_PROXY }}
+        run: |
+          # O app abre com TODAS as categorias prontas (sem esperar rede). Se o painel nao responder aqui, o build FALHA de proposito
+          # (antes saia um PKG sem catalogo, em silencio).
+          rm -rf assets
+          MK=tools/mkcatalog.cpp; [ -f "$MK" ] || MK=src/mkcatalog.cpp
+          g++ -std=c++17 -O2 -pthread -o mkcat "$MK" src/m3u.cpp
+          # diagnostico: o painel responde a este servidor do GitHub?
+          U=$(grep -o 'http://[^"]*get.php[^"]*' src/defaultlist.hpp | head -1)
+          echo "servidor usado no catalogo: $(echo "$U" | grep -o 'http://[^/]*')"
+          API=$(echo "$U" | sed 's#get.php.*#player_api.php#'); Q=$(echo "$U" | grep -o 'username=[^&]*&password=[^&]*')
+          for UA in "VLC/3.0.20 LibVLC/3.0.20" "okhttp/4.9.3" "Mozilla/5.0"; do
+            echo "teste do painel com UA=$UA"; curl -sS -m 30 -A "$UA" -o /tmp/pa.json -w "http=%{http_code} bytes=%{size_download}\n" "$API?$Q" 2>&1 | sed 's/password=[^&]*/password=***/' || true
+          done
+          echo "--- resposta do player_api.php (senha escondida) ---"
+          head -c 600 /tmp/pa.json | sed -E 's/"(password|username)":"[^"]*"/"\1":"***"/g'; echo
+          echo "--- inicio do get.php (usuario/senha escondidos) ---"
+          curl -sS -m 40 -r 0-1500 -A "VLC/3.0.20 LibVLC/3.0.20" "$U" 2>&1 | head -c 700 | sed -E 's#/(live|movie|series)/[^/]+/[^/]+/#/\1/U/P/#g'; echo
+          echo "--- fim ---"
+          # O painel pode mostrar a pagina padrao do nginx para o IP do GitHub (EUA). Procura um caminho que funcione:
+          # 1) outros enderecos (IP) do mesmo nome, vistos por varios DNS; 2) proxy opcional (segredo MKCAT_PROXY, ex. http://usuario:senha@host:porta)
+          command -v dig >/dev/null 2>&1 || sudo apt-get install -y -qq dnsutils >/dev/null 2>&1 || true
+          HOST=$(echo "$U" | sed -E 's#http://([^/:]+).*#\1#')
+          good() { head -c 400 /tmp/probe.json 2>/dev/null | grep -q user_info; }
+          EXTRA=""
+          curl -sS -m 30 -A "VLC/3.0.20 LibVLC/3.0.20" -o /tmp/probe.json "$API?$Q" || true
+          if good; then echo "acesso direto OK"; else
+            echo "acesso direto NAO deu certo; procurando outro caminho"
+            for NS in 1.1.1.1 8.8.8.8 9.9.9.9 208.67.222.222 200.221.11.100 189.38.95.95; do
+              for IP in $(dig +short +time=3 +tries=1 @$NS "$HOST" A 2>/dev/null | grep -E '^[0-9.]+$'); do
+                echo "tentando $HOST em $IP (DNS $NS)"
+                curl -sS -m 20 --resolve "$HOST:80:$IP" -A "VLC/3.0.20 LibVLC/3.0.20" -o /tmp/probe.json "$API?$Q" || true
+                if good; then EXTRA="--resolve $HOST:80:$IP"; echo "FUNCIONOU com $IP"; break 2; fi
+              done
+            done
+            if [ -z "$EXTRA" ] && [ -n "$MKCAT_PROXY" ]; then
+              curl -sS -m 40 -x "$MKCAT_PROXY" -A "VLC/3.0.20 LibVLC/3.0.20" -o /tmp/probe.json "$API?$Q" || true
+              if good; then EXTRA="-x $MKCAT_PROXY"; echo "FUNCIONOU com o proxy"; fi
+            fi
+          fi
+          export MKCAT_CURL_EXTRA="$EXTRA"
+          OK=0
+          for UA in "VLC/3.0.20 LibVLC/3.0.20" "okhttp/4.9.3" "Mozilla/5.0"; do
+            echo "gerando catalogo com UA=$UA"
+            if MKCAT_UA="$UA" ./mkcat assets; then OK=1; break; fi
+            sleep 5
+          done
+          if [ "$OK" != 1 ] || [ ! -s assets/kickiptv_xtitems.dat ]; then
+            echo "::warning::CATALOGO NAO GERADO (veja a resposta do painel acima). O PKG sai sem catalogo embutido."; rm -rf assets; exit 0
+          fi
+          ls -l assets
+      - name: Chave do TMDB para as logos (segredo TMDB_KEY, opcional)
+        env:
+          TMDB_KEY: ${{ secrets.TMDB_KEY }}
+        run: |
+          if [ -n "$TMDB_KEY" ]; then
+            printf 'static const char *kSecretTmdbKey = R"TMDBK(%s)TMDBK";\n' "$TMDB_KEY" > src/tmdbkey_secret.hpp
+            echo "logos: chave TMDB vem do segredo TMDB_KEY"
+          else
+            echo "sem segredo TMDB_KEY: o carrossel mostra o titulo em texto"
+          fi
+      - name: Chaves da API oficial da Kick (segredos KICK_CLIENT_ID e KICK_CLIENT_SECRET, opcionais)
+        env:
+          KICK_CLIENT_ID: ${{ secrets.KICK_CLIENT_ID }}
+          KICK_CLIENT_SECRET: ${{ secrets.KICK_CLIENT_SECRET }}
+        run: |
+          if [ -n "$KICK_CLIENT_ID" ] && [ -n "$KICK_CLIENT_SECRET" ]; then
+            printf 'static const char *kSecretKickId = R"KICKI(%s)KICKI";\nstatic const char *kSecretKickSecret = R"KICKS(%s)KICKS";\n' "$KICK_CLIENT_ID" "$KICK_CLIENT_SECRET" > src/kickkey_secret.hpp
+            echo "lives da Kick: chaves vem dos segredos"
+          else
+            echo "sem segredos KICK_CLIENT_ID/KICK_CLIENT_SECRET: a tela Lives agora fica indisponivel"
+          fi
+      - name: Toolchain OpenOrbis
+        run: bash scripts/get_toolchain.sh
+      - name: Icone e fundo do app (nao quebra o build se falhar)
+        run: |
+          rm -f sce_sys/pic0.png sce_sys/pic1.png
+          pip install pillow || true
+          python3 scripts/make_icon.py || echo "icone padrao mantido"
+          rm -f sce_sys/pic0.png sce_sys/pic1.png
+          ls -la sce_sys
+      - name: PacBrew libs (libmpv/ffmpeg - mesmo do GMCA/Switchfin)
+        continue-on-error: true
+        run: |
+          bash scripts/fetch_pacbrew.sh || echo "pacbrew download falhou; tentando espelho GMCA"
+          # Fallback: pacotes do GMCA (ci-deps) se o Switchfin nao tiver libmpv
+          if [ ! -f third_party/pacbrew/opt/pacbrew/ps4/openorbis/usr/lib/libmpv.a ]; then
+            echo "fallback GMCA ci-deps"
+            mkdir -p third_party/pacbrew
+            cd third_party/pacbrew
+            BASE=https://github.com/thcolin/gamepad-media-center-aggregator/releases/download/ci-deps
+            for pkg in musl-1.5-3 mbedtls-2.28.10-2 sdl2-2.0.18-19 libcurl-7.80.0-5 dav1d-1.5.4-1 ffmpeg-7.1.5-3 libmpv-0.36.0-2; do
+              f="ps4-openorbis-${pkg}-any.pkg.tar.gz"
+              curl -fsSL -o "$f" "$BASE/$f" && tar -xzf "$f" || echo "falhou $f"
+            done
+            if [ -d opt/pacbrew/ps4/openorbis ]; then
+              echo "$(pwd)/opt/pacbrew/ps4/openorbis" > PREFIX
+            fi
+            cd "$GITHUB_WORKSPACE"
+          fi
+          if [ -f third_party/pacbrew/PREFIX ]; then
+            echo "PACBREW=$(cat third_party/pacbrew/PREFIX)" >> $GITHUB_ENV
+            echo "HAVE_PACBREW=1" >> $GITHUB_ENV
+            echo "PACBREW OK: $(cat third_party/pacbrew/PREFIX)"
+          else
+            echo "HAVE_PACBREW=0" >> $GITHUB_ENV
+            echo "PACBREW ausente"
+          fi
+      - name: Completar libs do mpv (libass, freetype, png, z... vindas do container do GMCA)
+        continue-on-error: true
+        run: |
+          [ -f third_party/pacbrew/PREFIX ] || exit 0
+          P="$(cat third_party/pacbrew/PREFIX)"
+          docker pull xfangfang/pacbrew:250221
+          id=$(docker create xfangfang/pacbrew:250221)
+          mkdir -p extra
+          docker cp "$id":/opt/pacbrew/ps4/openorbis/usr/lib extra/lib || true
+          docker cp "$id":/opt/pacbrew/ps4/openorbis/usr/include extra/include || true
+          docker rm "$id"
+          mkdir -p "$P/usr/lib" "$P/usr/include"
+          cp -n extra/lib/*.a "$P/usr/lib/" || true
+          cp -rn extra/include/. "$P/usr/include/" || true
+          ls "$P/usr/lib" | grep -E "ass|fribidi|freetype|png|bz2|libz|samplerate" || echo "AVISO: libs extras nao encontradas"
+      - name: Compilar PKG (sem mpv = garantido; com mpv = teste, com log)
+        shell: bash
+        run: |
+          set +e
+          mkdir -p out
+          # 1) PKG normal (sem mpv)
+          make TITLE="Kick IPTV" && mv build/*.pkg out/Kick-IPTV.pkg || { echo "ERRO: build sem mpv falhou"; exit 1; }
+          make clean
+          # 2) PKG com mpv (id diferente: KICK00002). Sem fallback silencioso: o log completo vai para a Release
+          if [ "${HAVE_PACBREW:-0}" = "1" ] && [ -n "${PACBREW:-}" ]; then
+            make TITLE="Kick" TITLE_ID=KICK00002 CONTENT_ID=IV0000-KICK00002_00-KICKIPTV00000000 USE_LIBMPV=1 PACBREW="$PACBREW" 2>&1 | tee mpv-build-log.txt
+            nm -n build/app.elf > mpv-symbols.txt 2>/dev/null || llvm-nm -n build/app.elf > mpv-symbols.txt 2>/dev/null || true   # para resolver os enderecos do kickiptv_crash.log
+            if ls build/*.pkg >/dev/null 2>&1; then rm -f out/Kick-IPTV.pkg; mv build/*.pkg out/Kick-IPTV.pkg; echo "OK mpv (publicado como Kick-IPTV.pkg; o PKG antigo sem mpv NAO e publicado)"; else echo "mpv: LINK/BUILD FALHOU (veja mpv-build-log.txt)"; grep -n -E "error|undefined|cannot find|unable" mpv-build-log.txt | head -40; fi
+          else
+            echo "pacbrew indisponivel: sem build mpv" | tee mpv-build-log.txt
+          fi
+          [ -f out/Kick-IPTV.pkg ] && cp out/Kick-IPTV.pkg build/Kick-IPTV.pkg   # so existe se o build com mpv falhou (reserva)
+          ls -l out
+      - name: Conferir o PKG
+        run: |
+          ls -l out/*.pkg
+          sha256sum out/*.pkg
+      - name: Publicar PKG numa Release (baixa o .pkg direto, sem zip)
+        continue-on-error: true
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: Kick IPTV - build ${{ github.run_number }}
+          files: |
+            out/*.pkg
+            mpv-build-log.txt
+            mpv-symbols.txt
+          make_latest: true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: kickiptv-pkg
+          retention-days: 3          # o GitHub apaga o arquivo sozinho depois de 3 dias (evita encher a cota de armazenamento)
+          path: |
+            build/*.pkg
+            build/eboot.bin

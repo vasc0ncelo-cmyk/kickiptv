@@ -17,7 +17,8 @@ struct CurlPlatform : Platform {
         for (char c : url) if (c == '\'' || c == '\n' || c == '\r') return false;
         const char *ua = getenv("MKCAT_UA"); std::string uas = ua && *ua ? ua : "VLC/3.0.20 LibVLC/3.0.20";
         for (char &c : uas) if (c == '\'') c = ' ';
-        const std::string cmd = "curl -sS -f -L --max-time 180 --retry 4 --retry-delay 3 --retry-all-errors -A '" + uas + "' '" + url + "' 2>/dev/null";
+        const char *ex = getenv("MKCAT_CURL_EXTRA"); const std::string extra = ex && *ex ? std::string(" ") + ex + " " : " ";   // ex.: --resolve host:80:IP | -x proxy
+        const std::string cmd = "curl" + extra + "-sS -f -L --max-time 180 --retry 4 --retry-delay 3 --retry-all-errors -A '" + uas + "' '" + url + "' 2>/dev/null";
         FILE *f = popen(cmd.c_str(), "r"); if (!f) return false;
         char buf[65536]; size_t n; while ((n = fread(buf, 1, sizeof buf, f)) > 0) body.append(buf, n);
         const int rc = pclose(f);
