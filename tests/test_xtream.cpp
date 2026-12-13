@@ -1,3 +1,4 @@
+#include <mutex>
 // Painel Xtream: categorias na conexao, itens so quando a categoria abre.
 #include "../src/ui.hpp"
 #include <cassert>
@@ -13,11 +14,11 @@ struct Rec : Renderer {
 };
 
 struct XtFake : Platform {
-    std::vector<std::string> calls; bool authOk = true, api = true; int bigItems = 0;
+    std::mutex cm; std::vector<std::string> calls; bool authOk = true, api = true; int bigItems = 0;
     std::string played; std::map<std::string, std::string> store;
     int count(const std::string &needle) const { int n = 0; for (auto &c : calls) if (c.find(needle) != std::string::npos) n++; return n; }
     bool httpGet(const std::string &url, std::string &body) override {
-        calls.push_back(url);
+        { std::lock_guard<std::mutex> lk(cm); calls.push_back(url); }
         if (url.find("player_api.php") == std::string::npos) { body = "#EXTM3U\n#EXTINF:-1 group-title=\"Abertos\",Globo\nhttp://h/live/1.ts\n"; return true; }
         if (!api) { body = "<html>404</html>"; return true; }
         if (url.find("action=") == std::string::npos) { body = authOk ? "{\"user_info\":{\"auth\":1,\"status\":\"Active\"},\"server_info\":{}}" : "{\"user_info\":{\"auth\":0}}"; return true; }
