@@ -15,6 +15,8 @@ struct BlobFake : XtFake {
         return it == blobs.end() || it->second.size() > mx ? std::string() : it->second;
     }
     void saveBlob(const std::string &n, const std::string &d) override { blobs[n] = d; }
+    std::vector<std::string> busyMsgs;
+    void busy(const std::string &m) override { busyMsgs.push_back(m); }
 };
 static void drain(App &b) {
     int n = 0;
@@ -56,6 +58,11 @@ int main() {
         assert(c.fillAllCategoriesProgress());
         assert(z.count("_streams") > 0 && c.list.movies.size() == 3 && c.list.channels.size() == 2 && c.list.seriesInfo.size() == 3);
         for (auto &m : c.list.movies) assert(m.name != "Filme Velho");
+        // a tela mostra "Carregando categorias 0/6" e sobe ate "6/6" (sem cache, as 3 abas baixam juntas)
+        assert(!z.busyMsgs.empty() && z.busyMsgs.front().find("Carregando categorias 0/6") == 0);
+        int last = -1; bool mono = true;
+        for (auto &m : z.busyMsgs) { if (m.find("Carregando categorias ") != 0) continue; int v = atoi(m.c_str() + 22); if (v < last) mono = false; last = v; }
+        assert(mono && last == 6 && z.busyMsgs.back().find("prontas: 6/6") != std::string::npos);
     }
     std::cout << "OK\n";
     return 0;
