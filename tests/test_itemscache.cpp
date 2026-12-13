@@ -45,6 +45,18 @@ int main() {
         drain(b);
         assert(b.list.movies.size() == 3);
     }
+    {   // cópia local velha de categorias/itens NAO pode ser usada: tudo vem do painel (player_api.php)
+        BlobFake z;
+        z.blobs["xtcats"] = "XT1\nhttp://180381.sbs\tDirce0273\tSar5438\nM\t999\tCategoria Velha\n";
+        z.blobs["xtitems"] = "XI1\nhttp://180381.sbs\tDirce0273\tSar5438\n1\n#\tM\t999\nFilme Velho\t\thttp://x/1.mp4\t0\t0\n";
+        App c(z);
+        assert(c.loadM3U(url));
+        assert(z.count("get_live_categories") == 1 && z.count("get_vod_categories") == 1 && z.count("get_series_categories") == 1);
+        assert(c.list.movieCats.size() == 3 && c.list.movieCats[0].name != "Categoria Velha");
+        assert(c.fillAllCategoriesProgress());
+        assert(z.count("_streams") > 0 && c.list.movies.size() == 3 && c.list.channels.size() == 2 && c.list.seriesInfo.size() == 3);
+        for (auto &m : c.list.movies) assert(m.name != "Filme Velho");
+    }
     std::cout << "OK\n";
     return 0;
 }
