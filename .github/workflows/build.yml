@@ -97,7 +97,7 @@ jobs:
       - name: Catalogo embutido no PKG (baixa as categorias e itens do painel padrao)
         timeout-minutes: 45
         env:
-          LIST_URL: ${{ secrets.LIST_URL }}
+          MKCAT_PROXY: ${{ secrets.MKCAT_PROXY }}
         run: |
           # O app abre com TODAS as categorias prontas (sem esperar rede). Se o painel nao responder aqui, o build FALHA de proposito
           # (antes saia um PKG sem catalogo, em silencio).
@@ -116,12 +116,47 @@ jobs:
           echo "--- inicio do get.php (usuario/senha escondidos) ---"
           curl -sS -m 40 -r 0-1500 -A "VLC/3.0.20 LibVLC/3.0.20" "$U" 2>&1 | head -c 700 | sed -E 's#/(live|movie|series)/[^/]+/[^/]+/#/\1/U/P/#g'; echo
           echo "--- fim ---"
+          # O painel pode mostrar a pagina padrao do nginx para o IP do GitHub (EUA). Procura um caminho que funcione:
+          # 1) outros enderecos (IP) do mesmo nome, vistos por varios DNS; 2) proxy opcional (segredo MKCAT_PROXY, ex. http://usuario:senha@host:porta)
+          command -v dig >/dev/null 2>&1 || sudo apt-get install -y -qq dnsutils >/dev/null 2>&1 || true
+          HOST=$(echo "$U" | sed -E 's#http://([^/:]+).*#\1#')
+          good() { head -c 400 /tmp/probe.json 2>/dev/null | grep -q user_info; }
+          EXTRA=""
+          curl -sS -m 30 -A "VLC/3.0.20 LibVLC/3.0.20" -o /tmp/probe.json "$API?$Q" || true
+          if good; then echo "acesso direto OK"; else
+            echo "acesso direto NAO deu certo; procurando outro caminho"
+            for NS in 1.1.1.1 8.8.8.8 9.9.9.9 208.67.222.222 200.221.11.100 189.38.95.95; do
+              for IP in $(dig +short +time=3 +tries=1 @$NS "$HOST" A 2>/dev/null | grep -E '^[0-9.]+$'); do
+                echo "tentando $HOST em $IP (DNS $NS)"
+                curl -sS -m 20 --resolve "$HOST:80:$IP" -A "VLC/3.0.20 LibVLC/3.0.20" -o /tmp/probe.json "$API?$Q" || true
+                if good; then EXTRA="--resolve $HOST:80:$IP"; echo "FUNCIONOU com $IP"; break 2; fi
+              done
+            done
+            if [ -z "$EXTRA" ] && [ -z "$MKCAT_PROXY" ]; then
+              echo "procurando proxies publicos do Brasil..."
+              python3 scripts/brproxy.py "$API?$Q" > /tmp/brproxies.txt || true
+              wc -l < /tmp/brproxies.txt
+            fi
+            if [ -z "$EXTRA" ] && [ -n "$MKCAT_PROXY" ]; then
+              curl -sS -m 40 -x "$MKCAT_PROXY" -A "VLC/3.0.20 LibVLC/3.0.20" -o /tmp/probe.json "$API?$Q" || true
+              if good; then EXTRA="-x $MKCAT_PROXY"; echo "FUNCIONOU com o proxy"; fi
+            fi
+          fi
+          export MKCAT_CURL_EXTRA="$EXTRA"
           OK=0
-          for UA in "VLC/3.0.20 LibVLC/3.0.20" "okhttp/4.9.3" "Mozilla/5.0"; do
-            echo "gerando catalogo com UA=$UA"
-            if MKCAT_UA="$UA" ./mkcat assets; then OK=1; break; fi
-            sleep 5
-          done
+          if [ -n "$EXTRA" ] || [ ! -s /tmp/brproxies.txt ]; then
+            for UA in "VLC/3.0.20 LibVLC/3.0.20" "okhttp/4.9.3" "Mozilla/5.0"; do
+              echo "gerando catalogo com UA=$UA"
+              if MKCAT_UA="$UA" ./mkcat assets; then OK=1; break; fi
+              sleep 5
+            done
+          else
+            for PX in $(head -8 /tmp/brproxies.txt); do
+              echo "gerando catalogo pelo proxy $PX"
+              rm -rf assets
+              if MKCAT_CURL_EXTRA="-x http://$PX" timeout 900 ./mkcat assets && [ -s assets/kickiptv_xtitems.dat ]; then OK=1; break; fi
+            done
+          fi
           if [ "$OK" != 1 ] || [ ! -s assets/kickiptv_xtitems.dat ]; then
             echo "::warning::CATALOGO NAO GERADO (veja a resposta do painel acima). O PKG sai sem catalogo embutido."; rm -rf assets; exit 0
           fi
