@@ -861,9 +861,7 @@ struct UI {
         if (ok) {
             const size_t n = app.list.channelCats.size() + app.list.movieCats.size() + app.list.seriesCats.size();
             app.say("Categorias prontas: " + std::to_string(n) +
-                    " (" + std::to_string(app.list.channelCats.size()) + " canais, " +
-                    std::to_string(app.list.movieCats.size()) + " filmes, " +
-                    std::to_string(app.list.seriesCats.size()) + " series)");
+                    " — baixando itens do catalogo em segundo plano...");
             resetBrowse();
         }
     }

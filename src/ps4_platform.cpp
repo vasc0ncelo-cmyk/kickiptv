@@ -4336,7 +4336,7 @@ int main() {
     app.heroInfoEnabled = true;
     app.tmdbKey = tmdbKey();
     app.xtLog = [](const std::string &m) { trace(m.c_str()); };         // diagnostico: tempo de cada categoria / conexao ao painel
-    app.prefetch = false;                      // so categorias no login (mensagem Carregando categorias...); itens ao precisar
+    app.prefetch = true;                       // categorias na hora; itens de TODAS as categorias em 2o plano (nao so ao abrir)
     pf.app = &app;
     UI ui(app);
     if (fileExists("/data/kickiptv_sem_efeitos")) { ui.fxMax = 0; ui.fxLevel = 0; trace("efeitos: desligados (/data/kickiptv_sem_efeitos)"); }
