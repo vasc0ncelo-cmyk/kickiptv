@@ -203,7 +203,7 @@ struct App {
         // para a categoria ja abrir com os itens (sem "Carregando..." ao clicar).
         itemsFromCache_ = false;
         if (prefetch && startItemsCache()) prefetchDeferFrames = 0;
-        else prefetchDeferFrames = prefetch ? 12 : 0;   // ~0,2 s e comeca o bulk em fundo
+        else prefetchDeferFrames = 0;   // itens sobem em fillAllCategoriesProgress na abertura
         say("Painel IPTV: " + std::to_string(list.channelCats.size()) + " categorias de canais | " +
             std::to_string(list.movieCats.size()) + " de filmes | " + std::to_string(list.seriesCats.size()) + " de series");
     }
@@ -504,6 +504,72 @@ struct App {
         curActive_ = false; cur_ = PfItem(); curItems_.clear(); curNames_.clear();
         return true;
     }
+    // Na abertura do app: carrega itens de TODAS as categorias com progresso 0/N ... N/N.
+    // Ao terminar, abrir uma categoria nao precisa baixar de novo (ja esta loaded).
+    bool fillAllCategoriesProgress() {
+        if (!xt.active) return true;
+        stopPrefetch(0.5);
+        const size_t total = list.channelCats.size() + list.movieCats.size() + list.seriesCats.size();
+        if (total == 0) return true;
+        size_t done = 0;
+        auto progress = [&]() {
+            const std::string m = "Carregando categorias " + std::to_string(done) + "/" + std::to_string(total) + "...";
+            say(m);
+            pf.busy(m);
+        };
+        progress();
+        auto fillTab = [&](Tab t) {
+            std::vector<Category> &cv = t == Tab::Channels ? list.channelCats : t == Tab::Movies ? list.movieCats : list.seriesCats;
+            if (cv.empty()) return;
+            const char *action = t == Tab::Channels ? "get_live_streams" : t == Tab::Movies ? "get_vod_streams" : "get_series";
+            std::string body;
+            bool bulkOk = false;
+            std::map<std::string, std::vector<PfRec>> by;
+            try {
+                if (pf.httpGet(xtreamApi(xt.acct, action), body)) {
+                    std::vector<PfRec> none;
+                    bulkOk = parseCategoryRecs(t, body, none, &by);
+                }
+            } catch (...) { bulkOk = false; }
+            std::string().swap(body);
+            if (!bulkOk) {
+                for (int i = 0; i < (int)cv.size(); i++) {
+                    ensureCategory(t, i);
+                    ++done;
+                    progress();
+                }
+                return;
+            }
+            for (int i = 0; i < (int)cv.size(); i++) {
+                Category &c = cv[i];
+                if (!c.unloaded()) { ++done; progress(); continue; }
+                auto it = by.find(c.id);
+                if (it == by.end() || it->second.empty()) {
+                    c.loaded = true;
+                    ++done;
+                    progress();
+                    continue;
+                }
+                cur_ = PfItem{t, i, std::string(), true, std::move(it->second)};
+                curPos_ = 0;
+                curActive_ = true;
+                curItems_.clear();
+                curNames_.clear();
+                while (curActive_) {
+                    if (applySlice(2.0)) break;
+                }
+                ++done;
+                progress();
+            }
+        };
+        fillTab(Tab::Channels);
+        fillTab(Tab::Movies);
+        fillTab(Tab::Series);
+        say("Categorias prontas: " + std::to_string(total) + "/" + std::to_string(total));
+        pf.busy("Categorias prontas: " + std::to_string(total) + "/" + std::to_string(total));
+        return true;
+    }
+
     struct PfShared { std::atomic<bool> stop{false}, finished{false}; std::atomic<bool> ordered{false}; std::atomic<size_t> want{0}; std::mutex m; std::deque<PfItem> q; size_t total = 0, done = 0; };
     std::shared_ptr<PfShared> pfs_;
     std::thread pfTh_;

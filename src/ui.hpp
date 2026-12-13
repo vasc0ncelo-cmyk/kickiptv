@@ -859,9 +859,8 @@ struct UI {
             if (!m3uUrl.empty() && i == 0 && urls.size() == 1) break;
         }
         if (ok) {
-            const size_t n = app.list.channelCats.size() + app.list.movieCats.size() + app.list.seriesCats.size();
-            app.say("Categorias prontas: " + std::to_string(n) +
-                    " — baixando itens do catalogo em segundo plano...");
+            // Preenche itens de todas as categorias com progresso 0/N no rodape; depois abrir nao baixa de novo.
+            app.fillAllCategoriesProgress();
             resetBrowse();
         }
     }
