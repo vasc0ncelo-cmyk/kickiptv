@@ -196,12 +196,11 @@ struct App {
         stopPrefetch(0.5);
         list = std::move(p);
         saveXtreamCatCache(a, list);
-        // Copia local do catalogo (itens de todas as categorias): abre o app com TUDO pronto em poucos segundos, sem rede.
-        // Sem copia valida: baixa em segundo plano como antes (e grava a copia quando terminar).
+        // catalogo-copia (xtitems) continua desligada. Com prefetch=true: baixa o catalogo em 2o plano
+        // para a categoria ja abrir com os itens (sem "Carregando..." ao clicar).
         itemsFromCache_ = false;
-        // Sem copia local nem bulk do catalogo: categorias na hora; itens ao abrir cada categoria.
-        prefetchDeferFrames = 0;
-        itemsFromCache_ = false;
+        if (prefetch && startItemsCache()) prefetchDeferFrames = 0;
+        else prefetchDeferFrames = prefetch ? 12 : 0;   // ~0,2 s e comeca o bulk em fundo
         say("Painel IPTV: " + std::to_string(list.channelCats.size()) + " categorias de canais | " +
             std::to_string(list.movieCats.size()) + " de filmes | " + std::to_string(list.seriesCats.size()) + " de series");
     }
