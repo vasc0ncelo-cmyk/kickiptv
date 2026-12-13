@@ -200,7 +200,7 @@ struct App {
         // Sem copia valida: baixa em segundo plano como antes (e grava a copia quando terminar).
         itemsFromCache_ = false;
         if (prefetch && startItemsCache()) prefetchDeferFrames = 0;
-        else prefetchDeferFrames = prefetch ? 90 : 0;   // prefetch so se pedido (padrao OFF = categorias sob demanda, rapido)
+        else prefetchDeferFrames = prefetch ? 30 : 0;   // prefetch so se pedido (padrao OFF = categorias sob demanda, rapido)
         say("Painel IPTV: " + std::to_string(list.channelCats.size()) + " categorias de canais | " +
             std::to_string(list.movieCats.size()) + " de filmes | " + std::to_string(list.seriesCats.size()) + " de series");
     }
@@ -533,9 +533,10 @@ struct App {
             // (uma categoria por pedido) so para a aba que falhou.
             auto skip = std::make_shared<std::vector<char>>(jobs.size(), 0);
             {
-                const Tab order[3] = {Tab::Movies, Tab::Series, Tab::Channels};
-                for (Tab bt : order) {
-                    if (sh->stop) break;
+                // As 3 abas baixam JUNTAS (3 conexoes, uma por aba): o tempo total vira o da aba maior (filmes), nao a soma das tres.
+                auto doTab = [&](Tab bt) {
+                    bgPrio();
+                    if (sh->stop) return;
                     const char *action = bt == Tab::Channels ? "get_live_streams" : bt == Tab::Movies ? "get_vod_streams" : "get_series";
                     const auto b0 = std::chrono::steady_clock::now();
                     std::string body; bool ok = false;
@@ -552,7 +553,7 @@ struct App {
                     plat->diag(std::string("catalogo-bulk ") + action + " ok=" + (ok ? "1" : "0") + " bytes=" + std::to_string(bytes) + " itens=" + std::to_string(items) +
                                " cats=" + std::to_string(matched) + " rede=" + std::to_string((int)std::chrono::duration_cast<std::chrono::milliseconds>(b1 - b0).count()) +
                                "ms total=" + std::to_string((int)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - b0).count()) + "ms");
-                    if (!ok) continue;
+                    if (!ok) return;
                     std::lock_guard<std::mutex> l(sh->m);
                     for (size_t k = 0; k < jobs.size(); k++) {
                         if (jobs[k].t != bt) continue;
@@ -561,7 +562,12 @@ struct App {
                         (*skip)[k] = 1;
                         sh->q.push_back(std::move(it));
                     }
-                }
+                };
+                std::vector<std::thread> bt3;
+                try { bt3.emplace_back(doTab, Tab::Series); } catch (...) {}
+                try { bt3.emplace_back(doTab, Tab::Channels); } catch (...) {}
+                doTab(Tab::Movies);
+                for (auto &t : bt3) t.join();
             }
             auto next = std::make_shared<std::atomic<size_t>>(0);
             auto worker = [sh, jobs, acct, plat, next, skip] {
@@ -709,6 +715,7 @@ struct App {
     // Poe o catalogo da copia local na fila do prefetch (uma thread le o arquivo; a principal monta a lista em fatias). true = iniciou.
     bool startItemsCache() {
         if (!xt.active || list.channelCats.size() + list.movieCats.size() + list.seriesCats.size() == 0) return false;
+        if (pf.localFileExists("/data/kickiptv_sem_copia")) { if (xtLog) xtLog("catalogo-copia-ignorada: /data/kickiptv_sem_copia"); return false; }    // arquivo vazio = sempre baixa o catalogo da rede
         std::string blob;
         try { blob = pf.loadBlob("xtitems", kItemsCacheMax + 1024); } catch (...) { return false; }
         if (blob.size() < 16 || blob.compare(0, 4, "XI1\n") != 0) { if (xtLog) xtLog("catalogo-copia-ignorada: sem copia (bytes=" + std::to_string(blob.size()) + ")"); return false; }
