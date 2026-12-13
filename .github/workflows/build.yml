@@ -90,16 +90,10 @@ jobs:
           run_test tests/test_qrcode.cpp
           run_test tests/test_livebuf.cpp
           run_test tests/test_hero.cpp src/m3u.cpp
-      - name: Lista padrao do app (segredo LIST_URL, opcional)
-        env:
-          LIST_URL: ${{ secrets.LIST_URL }}
+      - name: Lista padrao do app (fixa em src/defaultlist.hpp; o segredo LIST_URL e IGNORADO)
         run: |
-          if [ -n "$LIST_URL" ]; then
-            printf 'static const char *kSecretListUrl = R"KICKURL(%s)KICKURL";\n' "$LIST_URL" > src/defaultlist_secret.hpp
-            echo "lista padrao: vem do segredo LIST_URL (nao fica no codigo do repositorio)"
-          else
-            echo "sem segredo LIST_URL: vale o endereco de src/defaultlist.hpp"
-          fi
+          rm -f src/defaultlist_secret.hpp
+          echo "lista padrao: so a de src/defaultlist.hpp (servidor: $(grep -o 'http://[^/]*' src/defaultlist.hpp | head -1))"
       - name: Catalogo embutido no PKG (baixa as categorias e itens do painel padrao)
         timeout-minutes: 45
         env:
@@ -112,11 +106,16 @@ jobs:
           g++ -std=c++17 -O2 -pthread -o mkcat "$MK" src/m3u.cpp
           # diagnostico: o painel responde a este servidor do GitHub?
           U=$(grep -o 'http://[^"]*get.php[^"]*' src/defaultlist.hpp | head -1)
-          [ -n "$LIST_URL" ] && U="$LIST_URL"
+          echo "servidor usado no catalogo: $(echo "$U" | grep -o 'http://[^/]*')"
           API=$(echo "$U" | sed 's#get.php.*#player_api.php#'); Q=$(echo "$U" | grep -o 'username=[^&]*&password=[^&]*')
           for UA in "VLC/3.0.20 LibVLC/3.0.20" "okhttp/4.9.3" "Mozilla/5.0"; do
             echo "teste do painel com UA=$UA"; curl -sS -m 30 -A "$UA" -o /tmp/pa.json -w "http=%{http_code} bytes=%{size_download}\n" "$API?$Q" 2>&1 | sed 's/password=[^&]*/password=***/' || true
           done
+          echo "--- resposta do player_api.php (senha escondida) ---"
+          head -c 600 /tmp/pa.json | sed -E 's/"(password|username)":"[^"]*"/"\1":"***"/g'; echo
+          echo "--- inicio do get.php (usuario/senha escondidos) ---"
+          curl -sS -m 40 -r 0-1500 -A "VLC/3.0.20 LibVLC/3.0.20" "$U" 2>&1 | head -c 700 | sed -E 's#/(live|movie|series)/[^/]+/[^/]+/#/\1/U/P/#g'; echo
+          echo "--- fim ---"
           OK=0
           for UA in "VLC/3.0.20 LibVLC/3.0.20" "okhttp/4.9.3" "Mozilla/5.0"; do
             echo "gerando catalogo com UA=$UA"
@@ -124,7 +123,7 @@ jobs:
             sleep 5
           done
           if [ "$OK" != 1 ] || [ ! -s assets/kickiptv_xtitems.dat ]; then
-            echo "::error::O CATALOGO NAO FOI GERADO: o painel nao respondeu ao servidor do GitHub (veja o teste do painel acima)"; exit 1
+            echo "::warning::CATALOGO NAO GERADO (veja a resposta do painel acima). O PKG sai sem catalogo embutido."; rm -rf assets; exit 0
           fi
           ls -l assets
       - name: Chave do TMDB para as logos (segredo TMDB_KEY, opcional)
