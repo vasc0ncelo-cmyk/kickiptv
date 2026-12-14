@@ -53,6 +53,7 @@
 #include "texpool.hpp"
 #include "tmdbkey.hpp"
 #include "livebuf.hpp"
+#include "vodread.hpp"
 #include <orbis/libkernel.h>
 #include <orbis/VideoOut.h>
 #include <orbis/UserService.h>
@@ -551,6 +552,7 @@ struct KickMpvStream {
     bool live = false;         // live Kick via HlsFeeder (kicklive://)
     uint64_t abs = 0;          // posicao propria no StreamBuf do alimentador
     std::shared_ptr<struct LiveHttp> lh;   // canal ao vivo (MPEG-TS cru): conexao continua, sem tamanho e sem seek
+    std::unique_ptr<vod::Reader> rd;       // read-ahead sequencial (so quando o servidor aceita Range: 206 + tamanho)
     std::atomic<bool> cancelled{false};    // o mpv pediu para abortar: a leitura bloqueada volta na hora
     double bps = 0;                        // velocidade medida do servidor (bytes/s): decide o tamanho do proximo pedido
     std::shared_ptr<struct TailPre> tail;  // final do arquivo baixado em paralelo (MP4 com o "moov" no fim: abre em 1 pedido, nao em 4 em fila)
@@ -762,6 +764,27 @@ static void *kickMpvOpen(void * /*ud*/, const char *url0, uint64_t *size_out) {
     if (size_out) *size_out = total;
     s->head = std::move(tip);
     // (sem conexao extra em paralelo: painel que limita a 1 conexao por usuario travava a leitura principal por ~15 s)
+    if (st == 206 && total > s->head.size()) {
+        // Read-ahead: uma thread busca blocos em sequencia na MESMA conexao enquanto o mpv le do buffer (sem pausas por pedido sincrono).
+        KickMpvStream *sp = s;
+        vod::Fetch fx = [sp](uint64_t off, uint64_t len, std::string &out, const std::atomic<bool> &cancel) -> bool {
+            for (int attempt = 0; attempt < 3; attempt++) {
+                if (cancel.load()) return false;
+                if (!sp->opened) { if (!g_net.openSession(sp->sess, sp->url)) return false; sp->opened = true; }
+                std::string body; int st2 = 0; uint64_t tot = 0;
+                const bool got = g_net.getRange(sp->sess, sp->url, off, off + len - 1, body, st2, &tot, &cancel);
+                if (got && st2 == 206) { out = std::move(body); return true; }
+                if (got && st2 == 416) { out.clear(); return true; }       // alem do fim
+                if (cancel.load()) return false;
+                if (st2 == 429 || st2 == 503) { int w = g_net.lastRetryAfter > 0 ? g_net.lastRetryAfter : 1; if (w > 3) w = 3; for (int k = 0; k < w * 20 && !cancel.load(); k++) sceKernelUsleep(50000); }
+                if (len > (1u << 20)) len = std::max<uint64_t>(1u << 20, len / 3);
+                g_net.closeSession(sp->sess); sp->opened = false;
+            }
+            return false;
+        };
+        s->rd.reset(new vod::Reader(fx, total, s->head));
+        trace("mpv-readahead-ativo");
+    }
     trace("mpv-stream-aberto");
     return s;
 }
@@ -797,6 +820,11 @@ static int64_t kickMpvRead(void *cookie, uint64_t offset, char *buf, uint64_t n)
     if (nrd.fetch_add(1) < 6) { char t[96]; snprintf(t, sizeof t, "mpv-read off=%llu n=%llu", (unsigned long long)offset, (unsigned long long)n); trace(t); }
     if (s->cancelled.load()) return -1;
     if (s->size > 0 && offset >= s->size) return 0;
+    if (s->rd) {
+        const int64_t r = s->rd->read(offset, buf, n, s->cancelled);
+        if (r < 0 && !s->cancelled.load()) trace("mpv-read-readahead-falhou");
+        return r;
+    }
     if (s->tail && offset >= s->tail->off && (offset < s->cacheOff || offset >= s->cacheOff + s->cache.size())) {
         TailPre &T = *s->tail;
         for (int i = 0; i < 3000 && T.state.load() == 1 && !s->cancelled.load(); i++) sceKernelUsleep(10000);     // ate 30 s esperando o final chegar
@@ -870,10 +898,14 @@ static void kickMpvClose(void *cookie) {
         return;
     }
     if (s->tail) s->tail->cancel = true;
+    if (s->rd) {
+        s->cancelled = true;
+        if (!s->rd->stopAndWait(5000)) { trace("mpv-readahead-preso (vaza o stream)"); return; }   // thread ainda na rede: nao libera o que ela usa
+    }
     if (s->opened) g_net.closeSession(s->sess);
     delete s;
 }
-static void kickMpvCancel(void *cookie) { if (auto *s = (KickMpvStream *)cookie) s->cancelled = true; }
+static void kickMpvCancel(void *cookie) { if (auto *s = (KickMpvStream *)cookie) { s->cancelled = true; if (s->rd) s->rd->abort(); } }
 // Os callbacks rodam em threads do mpv (codigo C): excecao C++ que escapa aqui = std::terminate = app fecha. Tudo protegido.
 static void *kickMpvOpenSafe(void *ud, const char *url, uint64_t *sz) {
     try { return kickMpvOpen(ud, url, sz); } catch (...) { trace("mpv-open-excecao"); return nullptr; }

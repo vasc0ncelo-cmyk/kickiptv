@@ -1,4 +1,8 @@
 #pragma once
+#include <memory>
+#include <atomic>
+#include <mutex>
+#include <thread>
 // Navegacao e desenho das telas. Independente de plataforma: o PS4 so implementa Renderer + leitura do pad.
 // Telas: Home (banner + 4 atalhos + lista M3U), Kick TV (digitar @streamer) e listas (Filmes / Series / Canais).
 #include "app.hpp"
@@ -665,6 +669,7 @@ struct UI {
             Entry e; e.url = detailUrl; DetailMeta m = detailMeta;
             if (app.movieMeta(e, m)) { detailMeta = m; detailMetaDone = true; chg = true; }
         }
+        kickPreApply();
         if (screen != Screen::Home) return chg;
         const int v = heroInfoVer_; const size_t n = hero.size();
         heroRebuild(); heroApplyInfo();
@@ -924,12 +929,34 @@ struct UI {
     }
     // lives no ar, com cache de 5 min (△ ou X no chip "Ao vivo" atualiza na hora) (cada consulta de rede trava a tela enquanto espera)
     // Baixa a lista uma vez com o app parado no menu (chamado pela plataforma ~2 s depois de abrir): entrar na Kick fica instantaneo.
+    // Pre-busca das lives da Kick em SEGUNDO PLANO (antes era na thread principal: a tela do Inicio congelava ~1,3 s com a rede da Kick).
+    struct KickPre { std::atomic<bool> busy{false}, done{false}; std::mutex m; std::vector<kickapi::Live> v; };
+    std::shared_ptr<KickPre> kickPre_;
+    void kickPreApply() {
+        if (!kickPre_ || !kickPre_->done.exchange(false)) return;
+        std::lock_guard<std::mutex> l(kickPre_->m);
+        if (kickCache.empty() && !kickPre_->v.empty()) { kickCache = std::move(kickPre_->v); kickCacheAt = animT; }
+    }
     void kickPrefetch() {
         if (!app.kickClient.configured() || !kickCache.empty()) return;
-        std::vector<kickapi::Live> v; std::string e;
-        kickFetchLives(v, e);
+        if (kickPre_ && kickPre_->busy.load()) return;
+        auto sh = std::make_shared<KickPre>(); kickPre_ = sh; sh->busy = true;
+        App *ap = &app;
+        std::thread([sh, ap]() {
+            try {
+                bgPrio();
+                std::vector<kickapi::Live> v; std::string e;
+                const bool ok = ap->kickClient.lives([ap](const char *m, const std::string &u, const std::string &a, const std::string &b, std::string &o, int &st) {
+                    return ap->pf.httpApi(m, u, a, b, o, st);
+                }, v, e, 60);
+                if (ok) { std::lock_guard<std::mutex> l(sh->m); sh->v = std::move(v); }
+            } catch (...) {}
+            sh->done = true; sh->busy = false;
+        }).detach();
     }
     bool kickFetchLives(std::vector<kickapi::Live> &out, std::string &err) {
+        for (int i = 0; i < 500 && kickPre_ && kickPre_->busy.load(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(20));   // pre-busca em andamento: espera (nao consulta duas vezes)
+        kickPreApply();
         if (!kickCache.empty() && animT - kickCacheAt < 300.0 && animT >= kickCacheAt) { out = kickCache; return true; }
         if (!app.kickLives(out, err)) return false;
         kickCache = out; kickCacheAt = animT;
