@@ -1165,6 +1165,8 @@ struct Ps4Platform : Platform {
         sceKernelClose(fd);
         return out;
     }
+    // Padrao: painel Xtream (API). Modo opcional "lista salva" (M3U inteira baixada uma vez): crie o arquivo vazio /data/kickiptv_modo_m3u.
+    bool preferSavedList() override { return localFileExists("/data/kickiptv_modo_m3u"); }
     bool localFileExists(const std::string &path) override {
         int fd = sceKernelOpen(path.c_str(), 0, 0);
         if (fd < 0) return false;
@@ -4417,6 +4419,7 @@ int main() {
     app.heroInfoEnabled = true;
     app.tmdbKey = tmdbKey();
     app.xtLog = [](const std::string &m) { trace(m.c_str()); };         // diagnostico: tempo de cada categoria / conexao ao painel
+    app.prefetchBulk = !expFlag("kickiptv_sem_bulk");   // 3 pedidos grandes (1 por aba, em sequencia) em vez de ~100 pequenos; para voltar ao modo antigo: arquivo vazio /data/kickiptv_sem_bulk
     app.prefetch = true;                       // "Carregando categorias N/M": uma categoria por vez em segundo plano (pedidos pequenos, sem catalogo de 18 MB)
     pf.app = &app;
     UI ui(app);

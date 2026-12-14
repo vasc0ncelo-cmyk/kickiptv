@@ -101,6 +101,9 @@ struct Platform {
     // Copia local da lista M3U (para nao baixar tudo a cada abertura do app).
     // cacheLoad: entrega em pedacos a copia salva DESTA url; false = nao existe / url diferente / cancelado / erro.
     virtual bool cacheLoad(const std::string & /*url*/, const std::function<bool(const char *, size_t)> & /*sink*/) { return false; }
+    // true = modo "lista salva": baixa a lista M3U inteira UMA vez, guarda no console e das proximas vezes abre dela (1 s), sem pedir
+    // categoria por categoria ao painel. false = painel Xtream (categorias/itens pela API).
+    virtual bool preferSavedList() { return false; }
     virtual void cacheBegin() {}                                   // vai comecar um download: comece a gravar
     virtual void cacheWrite(const char * /*d*/, size_t /*n*/) {}   // pedaco baixado, em ordem
     virtual void cacheEnd(const std::string & /*url*/, bool /*complete*/) {}   // complete=true: a copia vira a lista salva (senao descarta e mantem a antiga)
@@ -306,7 +309,7 @@ struct App {
                 return true;
             }
         }
-        if (!isFile) {
+        if (!isFile && !pf.preferSavedList()) {
             XtreamAcct acct; Playlist xp; std::string msg;
             say("Carregando categorias...");
             pf.busy("Carregando categorias..."); // rodape + redesenho
@@ -664,7 +667,7 @@ struct App {
             // (uma categoria por pedido) so para a aba que falhou.
             auto skip = std::make_shared<std::vector<char>>(jobs.size(), 0);
             if (bulk) {
-                // As 3 abas baixam JUNTAS (3 conexoes, uma por aba): o tempo total vira o da aba maior (filmes), nao a soma das tres.
+                // As 3 abas baixam em sequencia (uma conexao).
                 auto doTab = [&](Tab bt) {
                     bgPrio();
                     if (sh->stop) return;
@@ -694,11 +697,11 @@ struct App {
                         sh->q.push_back(std::move(it));
                     }
                 };
-                std::vector<std::thread> bt3;
-                try { bt3.emplace_back(doTab, Tab::Series); } catch (...) {}
-                try { bt3.emplace_back(doTab, Tab::Channels); } catch (...) {}
+                // UMA conexao por vez: o painel limita a 1 conexao por usuario (com 3 juntas, filmes/series chegavam vazios e caia no modo
+                // lento, 1 pedido por categoria). Sao 3 pedidos grandes em sequencia (~segundos) em vez de ~100 pedidos de ~1 s cada.
                 doTab(Tab::Movies);
-                for (auto &t : bt3) t.join();
+                doTab(Tab::Series);
+                doTab(Tab::Channels);
             }
             auto next = std::make_shared<std::atomic<size_t>>(0);
             auto worker = [sh, jobs, acct, plat, next, skip] {
