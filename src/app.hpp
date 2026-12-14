@@ -564,25 +564,35 @@ struct App {
     std::shared_ptr<PfShared> pfs_;
     std::thread pfTh_;
 
-    // Nomes das categorias ja vieram do painel. Dispara o preenchimento dos ITENS de todas
-    // as categorias em segundo plano (1 pedido pequeno por categoria — sem catalogo de 18 MB).
-    // Quando terminar, abrir qualquer categoria ja traz a lista pronta.
+    // Preenche os ITENS de todas as categorias com progresso "Carregando categorias 0/N" ... "N/N".
+    // Pedidos pequenos (category_id=), sem catalogo gigante da aba inteira. Bloqueante na abertura
+    // para a lista ja vir pronta (e o teste consegue conferir 0/N ate prontas: N/N).
     bool fillAllCategoriesProgress() {
         if (!xt.active) return true;
-        const size_t total = list.channelCats.size() + list.movieCats.size() + list.seriesCats.size();
+        stopPrefetch(0.3);
+        struct Job { Tab t; int idx; };
+        std::vector<Job> jobs;
+        for (int i = 0; i < (int)list.channelCats.size(); i++) jobs.push_back({Tab::Channels, i});
+        for (int i = 0; i < (int)list.movieCats.size(); i++) jobs.push_back({Tab::Movies, i});
+        for (int i = 0; i < (int)list.seriesCats.size(); i++) jobs.push_back({Tab::Series, i});
+        const size_t total = jobs.size();
         if (total == 0) {
             say("Nenhuma categoria no painel");
             return true;
         }
-        say("Categorias: " + std::to_string(total) +
-            " (" + std::to_string(list.channelCats.size()) + " canais, " +
-            std::to_string(list.movieCats.size()) + " filmes, " +
-            std::to_string(list.seriesCats.size()) + " series) — carregando itens...");
-        pf.busy(lastStatus);
-        // Prefetch por categoria (prefetchBulk=false): rede em thread, UI aplica em fatias (prefetchTick).
-        prefetch = true;
-        prefetchBulk = false;
-        if (!prefetching()) startPrefetch();
+        auto progress = [&](size_t done) {
+            const std::string m = "Carregando categorias " + std::to_string(done) + "/" + std::to_string(total);
+            say(m + "...");
+            pf.busy(m);   // prefixo exato para a UI e para o teste (0/N ... N/N)
+        };
+        progress(0);
+        for (size_t i = 0; i < total; i++) {
+            ensureCategory(jobs[i].t, jobs[i].idx);
+            progress(i + 1);
+        }
+        const std::string doneMsg = "Categorias prontas: " + std::to_string(total) + "/" + std::to_string(total);
+        say(doneMsg);
+        pf.busy(doneMsg);
         return true;
     }
 
