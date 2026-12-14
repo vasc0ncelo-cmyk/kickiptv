@@ -76,6 +76,7 @@ jobs:
           run_test tests/test_urlutil.cpp
           run_test tests/test_imgcache.cpp -pthread src/imgcache.cpp
           run_test tests/test_httpfile.cpp -pthread
+          run_test tests/test_vodread.cpp -pthread
           run_test tests/test_progfile.cpp -pthread
           run_test tests/test_tschunk.cpp
           run_test tests/test_tsdemux.cpp
