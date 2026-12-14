@@ -774,6 +774,26 @@ static void *kickMpvOpen(void * /*ud*/, const char *url0, uint64_t *size_out) {
     s->size = total;
     if (size_out) *size_out = total;
     s->head = std::move(tip);
+    // Trecho final pequeno (Range) para MP4 com moov no fim — desbloqueia abertura sem baixar o arquivo todo.
+    // So se o servidor deu 206 + tamanho; se falhar, segue so com o inicio.
+    if (st == 206 && total > s->head.size() + 4096 && !s->cancelled.load()) {
+        const uint64_t tailN = total > (256ull << 10) ? (256ull << 10) : (total / 4);
+        const uint64_t from = total - tailN;
+        std::string tail; int stT = 0; uint64_t totT = 0;
+        if (g_net.getRange(s->sess, s->url, from, total - 1, tail, stT, &totT, &s->cancelled) &&
+            (stT == 206 || stT == 200) && !tail.empty()) {
+            s->tailBlk = std::move(tail);
+            s->tailOff = from;
+            trace("mpv-open-tail-ok");
+        } else {
+            trace("mpv-open-tail-skip");
+            // reconecta se a sessao ficou ruim apos falha do tail
+            if (stT >= 400) {
+                g_net.closeSession(s->sess); s->opened = false;
+                if (g_net.openSession(s->sess, s->url)) s->opened = true;
+            }
+        }
+    }
     // (sem conexao extra em paralelo: painel que limita a 1 conexao por usuario travava a leitura principal por ~15 s)
     if (st == 206 && total > s->head.size()) {
         // Read-ahead: uma thread busca blocos em sequencia na MESMA conexao enquanto o mpv le do buffer (sem pausas por pedido sincrono).
@@ -4419,8 +4439,8 @@ int main() {
     app.heroInfoEnabled = true;
     app.tmdbKey = tmdbKey();
     app.xtLog = [](const std::string &m) { trace(m.c_str()); };         // diagnostico: tempo de cada categoria / conexao ao painel
-    app.prefetchBulk = !expFlag("kickiptv_sem_bulk");   // 1a vez (sem copia): 3 pedidos grandes (1 por aba, em sequencia) em vez de ~100 pequenos; se falhar cai sozinho no modo por categoria. Desligar: arquivo vazio /data/kickiptv_sem_bulk
-    app.prefetch = true;                       // "Carregando categorias N/M": uma categoria por vez em segundo plano (pedidos pequenos, sem catalogo de 18 MB)
+    app.prefetchBulk = false;              // itens: 1 pedido pequeno por categoria (nao o catalogo inteiro de 18 MB)
+    app.prefetch = true;                       // preenche itens de TODAS as categorias em 2o plano apos os nomes
     pf.app = &app;
     UI ui(app);
     if (fileExists("/data/kickiptv_sem_efeitos")) { ui.fxMax = 0; ui.fxLevel = 0; trace("efeitos: desligados (/data/kickiptv_sem_efeitos)"); }

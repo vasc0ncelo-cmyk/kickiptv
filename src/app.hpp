@@ -210,7 +210,7 @@ struct App {
         // entao com prefetch=true o download do catalogo comeca em segundo plano apos alguns quadros (prefetchMaybeStart -> startPrefetch).
         // Com prefetch=false (app no PS4) os itens sobem em fillAllCategoriesProgress na abertura.
         prefetchDeferFrames = 0;
-        if (prefetch && !startItemsCache()) startPrefetch();   // CORRECAO-PREFETCH-V2: inicia na hora, sem esperar quadros
+        if (prefetch && !startItemsCache()) { /* testes: prefetch por categoria pequena */ startPrefetch(); }
         say("Painel IPTV: " + std::to_string(list.channelCats.size()) + " categorias de canais | " +
             std::to_string(list.movieCats.size()) + " de filmes | " + std::to_string(list.seriesCats.size()) + " de series");
     }
@@ -553,87 +553,28 @@ struct App {
     // SEM cache local: tudo vem do painel. UMA conexao por vez (painel IPTV recusa/devolve vazio com varias conexoes juntas: testei 3+ e
     // as series e os filmes chegaram vazios). Cada aba e pedida inteira (1 pedido grande) numa thread auxiliar enquanto a principal
     // redesenha a tela (contador + segundos), assim o app nunca fica "parado" durante o download.
+    // Nomes das categorias ja vieram do painel. Dispara o preenchimento dos ITENS de todas
+    // as categorias em segundo plano (1 pedido pequeno por categoria — sem catalogo de 18 MB).
+    // Quando terminar, abrir qualquer categoria ja traz a lista pronta.
     bool fillAllCategoriesProgress() {
         if (!xt.active) return true;
-        stopPrefetch(0.5);
         const size_t total = list.channelCats.size() + list.movieCats.size() + list.seriesCats.size();
-        if (total == 0) return true;
-        size_t done = 0;
-        const auto t0 = std::chrono::steady_clock::now();
-        auto progress = [&](bool withTime) {
-            std::string m = "Carregando categorias " + std::to_string(done) + "/" + std::to_string(total) + "...";
-            if (withTime) m += "  (" + std::to_string((int)std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - t0).count()) + " s)";
-            say(m);
-            pf.busy(m);
-        };
-        progress(false);
-        auto fillTab = [&](Tab t) {
-            std::vector<Category> &cv = t == Tab::Channels ? list.channelCats : t == Tab::Movies ? list.movieCats : list.seriesCats;
-            if (cv.empty()) return;
-            const char *action = t == Tab::Channels ? "get_live_streams" : t == Tab::Movies ? "get_vod_streams" : "get_series";
-            // pedido grande da aba numa thread (NAO e de segundo plano: usa a mesma fila de rede de sempre); a principal so espera e redesenha
-            struct Res { std::atomic<bool> fin{false}; bool ok = false; std::map<std::string, std::vector<PfRec>> by; };
-            auto res = std::make_shared<Res>();
-            XtreamAcct acct = xt.acct; Platform *plat = &pf;
-            std::vector<std::string> ids; for (const auto &c : cv) ids.push_back(c.id);
-            bool started = false;
-            std::thread th;
-            try {
-                th = std::thread([res, t, action, acct, plat, ids] {
-                    std::string body; bool ok = false;
-                    try { ok = plat->httpGet(xtreamApi(acct, action), body); } catch (...) { ok = false; }
-                    if (ok) { std::vector<PfRec> none; try { ok = parseCategoryRecs(t, body, none, &res->by); } catch (...) { ok = false; } }
-                    std::string().swap(body);
-                    if (ok) {                                           // vazio ou sem nenhum category_id conhecido: nao confia (pede por categoria)
-                        size_t items = 0, matched = 0;
-                        for (auto &kv : res->by) items += kv.second.size();
-                        for (const auto &id : ids) if (res->by.count(id)) matched++;
-                        if (items == 0 || matched == 0) ok = false;
-                    }
-                    if (!ok) res->by.clear();
-                    res->ok = ok;
-                    res->fin = true;
-                });
-                started = true;
-            } catch (...) { started = false; }
-            bool bulkOk = false;
-            if (started) {
-                auto lastDraw = std::chrono::steady_clock::now();
-                while (!res->fin.load()) {
-                    std::this_thread::sleep_for(std::chrono::milliseconds(30));
-                    if (std::chrono::steady_clock::now() - lastDraw > std::chrono::milliseconds(250)) { progress(true); lastDraw = std::chrono::steady_clock::now(); }
-                }
-                th.join();
-                bulkOk = res->ok;
-            }
-            if (!bulkOk) {                                              // pedido grande falhou: uma categoria por pedido, uma de cada vez
-                for (int i = 0; i < (int)cv.size(); i++) { ensureCategory(t, i); ++done; progress(false); }
-                return;
-            }
-            for (int i = 0; i < (int)cv.size(); i++) {
-                Category &c = cv[i];
-                if (!c.unloaded()) { ++done; progress(false); continue; }
-                auto it = res->by.find(c.id);
-                if (it == res->by.end() || it->second.empty()) { c.loaded = true; ++done; progress(false); continue; }
-                cur_ = PfItem{t, i, std::string(), true, std::move(it->second)};
-                curPos_ = 0; curActive_ = true; curItems_.clear(); curNames_.clear();
-                while (curActive_) { if (applySlice(2.0)) break; }
-                ++done;
-                if (i % 4 == 0 || i + 1 == (int)cv.size()) progress(false);
-            }
-        };
-        fillTab(Tab::Channels);
-        fillTab(Tab::Movies);
-        fillTab(Tab::Series);
-        pf.releaseIdleConnections();
-        say("Categorias prontas: " + std::to_string(total) + "/" + std::to_string(total));
-        pf.busy("Categorias prontas: " + std::to_string(total) + "/" + std::to_string(total));
+        if (total == 0) {
+            say("Nenhuma categoria no painel");
+            return true;
+        }
+        say("Categorias: " + std::to_string(total) +
+            " (" + std::to_string(list.channelCats.size()) + " canais, " +
+            std::to_string(list.movieCats.size()) + " filmes, " +
+            std::to_string(list.seriesCats.size()) + " series) — carregando itens...");
+        pf.busy(lastStatus);
+        // Prefetch por categoria (prefetchBulk=false): rede em thread, UI aplica em fatias (prefetchTick).
+        prefetch = true;
+        prefetchBulk = false;
+        if (!prefetching()) startPrefetch();
         return true;
     }
 
-    struct PfShared { std::atomic<bool> stop{false}, finished{false}; std::atomic<bool> ordered{false}; std::atomic<size_t> want{0}; std::mutex m; std::deque<PfItem> q; size_t total = 0, done = 0; };
-    std::shared_ptr<PfShared> pfs_;
-    std::thread pfTh_;
 
     void prefetchMaybeStart() {
         if (prefetchDeferFrames <= 0) return;
@@ -851,6 +792,8 @@ struct App {
     }
     // Poe o catalogo da copia local na fila do prefetch (uma thread le o arquivo; a principal monta a lista em fatias). true = iniciou.
     bool startItemsCache() {
+        return false; // sem copia local de catalogo
+
 
 
         if (!xt.active || list.channelCats.size() + list.movieCats.size() + list.seriesCats.size() == 0) return false;
