@@ -4419,7 +4419,7 @@ int main() {
     app.heroInfoEnabled = true;
     app.tmdbKey = tmdbKey();
     app.xtLog = [](const std::string &m) { trace(m.c_str()); };         // diagnostico: tempo de cada categoria / conexao ao painel
-    app.prefetchBulk = expFlag("kickiptv_bulk");   // opcional: 3 pedidos grandes (1 por aba, em sequencia) em vez de uma categoria por pedido (arquivo vazio /data/kickiptv_bulk)
+    app.prefetchBulk = !expFlag("kickiptv_sem_bulk");   // 1a vez (sem copia): 3 pedidos grandes (1 por aba, em sequencia) em vez de ~100 pequenos; se falhar cai sozinho no modo por categoria. Desligar: arquivo vazio /data/kickiptv_sem_bulk
     app.prefetch = true;                       // "Carregando categorias N/M": uma categoria por vez em segundo plano (pedidos pequenos, sem catalogo de 18 MB)
     pf.app = &app;
     UI ui(app);

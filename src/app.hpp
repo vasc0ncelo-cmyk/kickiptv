@@ -144,7 +144,6 @@ struct App {
     // ---- Cache local so das CATEGORIAS Xtream (nomes+ids). Abre na hora; a rede so atualiza. ----
     static std::string xtCatCacheKey(const XtreamAcct &a) { return a.base + "\t" + a.user + "\t" + a.pass; }
     void saveXtreamCatCache(const XtreamAcct &a, const Playlist &p) {
-        return; // xtcats desligado: categorias sempre da rede
         if (!p.xtream || !a.valid()) return;
         std::string o = "XT1\n" + xtCatCacheKey(a) + "\n";
         auto dump = [&](char tag, const std::vector<Category> &cv) {
@@ -158,7 +157,6 @@ struct App {
         try { pf.saveBlob("xtcats", o); } catch (...) {}
     }
     bool loadXtreamCatCache(const std::string &url, XtreamAcct &acct, Playlist &out) {
-        return false; // xtcats desligado
 
         out = Playlist();
         if (!xtreamParse(url, acct)) return false;
@@ -853,7 +851,6 @@ struct App {
     }
     // Poe o catalogo da copia local na fila do prefetch (uma thread le o arquivo; a principal monta a lista em fatias). true = iniciou.
     bool startItemsCache() {
-        return false; // desligado: sem leitura de copia local (xtitems)
 
 
         if (!xt.active || list.channelCats.size() + list.movieCats.size() + list.seriesCats.size() == 0) return false;

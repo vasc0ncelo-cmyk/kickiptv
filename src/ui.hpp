@@ -855,7 +855,7 @@ struct UI {
                 app.pf.busy("Carregando categorias...");
             }
             // useCache=false: nao usa xtcats; so get_*_categories da rede
-            if (app.loadM3U(urls[i], false)) {
+            if (app.loadM3U(urls[i], true)) {          // copia local (categorias + itens): abre na hora; o painel so confere em segundo plano
                 m3uUrl = urls[i];
                 app.pf.saveSetting("m3u", urls[i]);
                 ok = true;
