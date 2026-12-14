@@ -553,6 +553,17 @@ struct App {
     // SEM cache local: tudo vem do painel. UMA conexao por vez (painel IPTV recusa/devolve vazio com varias conexoes juntas: testei 3+ e
     // as series e os filmes chegaram vazios). Cada aba e pedida inteira (1 pedido grande) numa thread auxiliar enquanto a principal
     // redesenha a tela (contador + segundos), assim o app nunca fica "parado" durante o download.
+    struct PfShared {
+        std::atomic<bool> stop{false}, finished{false};
+        std::atomic<bool> ordered{false};
+        std::atomic<size_t> want{0};
+        std::mutex m;
+        std::deque<PfItem> q;
+        size_t total = 0, done = 0;
+    };
+    std::shared_ptr<PfShared> pfs_;
+    std::thread pfTh_;
+
     // Nomes das categorias ja vieram do painel. Dispara o preenchimento dos ITENS de todas
     // as categorias em segundo plano (1 pedido pequeno por categoria — sem catalogo de 18 MB).
     // Quando terminar, abrir qualquer categoria ja traz a lista pronta.
@@ -597,7 +608,7 @@ struct App {
         say("Carregando categorias 0/" + std::to_string(jobs.size()) + "...");
         prefetchT0_ = std::chrono::steady_clock::now(); prefetchWait0_ = bgWaitedMs().load();
         const bool bulk = prefetchBulk;
-        auto sh = std::make_shared<PfShared>(); sh->total = jobs.size(); sh->ordered = true;      // varias conexoes: a thread principal aplica na ORDEM dos pedidos
+        auto sh = std::make_shared<PfShared>(); sh->total = jobs.size(); sh->ordered = bulk;     // bulk: ordem; por categoria: aplica assim que chegar (mais fluido)
         pfs_ = sh;
         XtreamAcct acct = xt.acct; Platform *plat = &pf;
         // 5 conexoes em paralelo (cada uma propria, fora da fila geral): o catalogo baixa ~5x mais rapido. Uma thread coordena e espera as outras.
@@ -652,22 +663,22 @@ struct App {
                     if (k >= jobs.size() || sh->stop) break;
                     if ((*skip)[k]) continue;                          // ja veio no pedido grande da aba
                     const Job &j = jobs[k];
-                    while (!sh->stop) {                                // a thread principal e mais lenta que a rede: espera ela esvaziar a fila
-                        { std::lock_guard<std::mutex> l(sh->m); if (sh->q.size() < 12 || k == sh->want.load()) break; }
-                        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                    while (!sh->stop) {
+                        { std::lock_guard<std::mutex> l(sh->m); if (sh->q.size() < 24 || k == sh->want.load()) break; }
+                        std::this_thread::sleep_for(std::chrono::milliseconds(8));
                     }
                     if (sh->stop) break;
                     const char *action = j.t == Tab::Channels ? "get_live_streams" : j.t == Tab::Movies ? "get_vod_streams" : "get_series";
                     PfItem it{j.t, j.idx, std::string(), false}; it.seq = k;
                     try { it.ok = plat->httpGet(xtreamApi(acct, action, "category_id=" + j.id), it.body); } catch (...) { it.ok = false; }
-                    if (it.ok) { it.ok = parseCategoryRecs(j.t, it.body, it.recs); std::string().swap(it.body); }          // leitura pesada AQUI, fora da thread principal
+                    if (it.ok) { it.ok = parseCategoryRecs(j.t, it.body, it.recs); std::string().swap(it.body); }
                     std::lock_guard<std::mutex> l(sh->m);
                     sh->q.push_back(std::move(it));
                 }
             };
             std::vector<std::thread> ws;
-            for (int w = 0; w < 1; w++) { try { ws.emplace_back(worker); } catch (...) {} }      // modo antigo (so se o pedido grande falhar): 2 conexoes
-            worker();
+            const int nWorkers = bulk ? 1 : 2;   // 2 conexoes paralelas nos pedidos pequenos por categoria
+            for (int w = 0; w < nWorkers; w++) { try { ws.emplace_back(worker); } catch (...) {} }
             for (auto &t : ws) t.join();
             sh->finished = true;
         });
@@ -689,7 +700,7 @@ struct App {
         // Varias categorias por quadro (ate ~12 ms): com a copia local sao centenas de categorias prontas e uma por quadro levaria segundos.
         const auto tb = std::chrono::steady_clock::now();
         bool any = false;
-        const double budget = (pfs_ && itemsFromCache_) ? 0.024 : 0.012;     // copia local: tudo ja esta em memoria, usa mais tempo por quadro
+        const double budget = (pfs_ && itemsFromCache_) ? 0.028 : 0.030;     // mais tempo por quadro no menu = fila esvazia mais rapido
         for (int i = 0; i < 4096; i++) {
             any |= prefetchTickOne();
             if (!pfs_ || !xt.active) break;
@@ -700,9 +711,10 @@ struct App {
     }
     bool prefetchTickOne() {
         if (!pfs_ || !xt.active) return false;
-        if (curActive_) {                                       // continua a categoria em andamento (fatia de ~10 ms)
-            bool fin = applySlice(0.020);
-            if (fin) { say("Carregando categorias " + std::to_string(pfs_ ? pfs_->done : 0) + "/" + std::to_string(pfs_ ? pfs_->total : 0) + "..."); }
+        if (curActive_) {                                       // continua a categoria em andamento
+            bool fin = applySlice(0.045);
+            if (fin && pfs_ && (pfs_->done % 3 == 0 || pfs_->done >= pfs_->total))
+                say("Carregando categorias " + std::to_string(pfs_->done) + "/" + std::to_string(pfs_->total) + "...");
             return true;
         }
         PfItem it; bool got = false;
@@ -738,9 +750,10 @@ struct App {
         Category &c = cv[it.idx];
         if (!c.unloaded()) return false;                        // o usuario ja abriu esta
         if (!it.ok) return false;                               // falhou: continua lazy (abre ao apertar X)
-        say("Carregando categorias " + std::to_string(pfs_->done) + "/" + std::to_string(pfs_->total) + "...");
+        if (pfs_->done % 3 == 0 || pfs_->done <= 1)
+            say("Carregando categorias " + std::to_string(pfs_->done) + "/" + std::to_string(pfs_->total) + "...");
         cur_ = std::move(it); curPos_ = 0; curActive_ = true; curItems_.clear(); curNames_.clear();
-        applySlice(0.020);
+        applySlice(0.045);
         return true;
     }
     // ---- Copia local do catalogo (/data/kickiptv_xtitems.dat) ----
