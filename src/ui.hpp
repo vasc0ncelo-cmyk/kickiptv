@@ -855,8 +855,7 @@ struct UI {
                 app.pf.busy("Carregando categorias...");
             }
             // useCache=false: nao usa xtcats; so get_*_categories da rede
-            // so get_*_categories do painel (rapido). Sem cache local e sem catalogo gigante.
-            if (app.loadM3U(urls[i], false)) {
+            if (app.loadM3U(urls[i], true)) {          // copia local (categorias + itens): abre na hora; o painel so confere em segundo plano
                 m3uUrl = urls[i];
                 app.pf.saveSetting("m3u", urls[i]);
                 ok = true;
@@ -865,7 +864,7 @@ struct UI {
             if (!m3uUrl.empty() && i == 0 && urls.size() == 1) break;
         }
         if (ok) {
-            app.fillAllCategoriesProgress();   // progresso 0/N no rodape; itens so ao abrir a categoria
+            // Categorias abrem sob demanda (App::ensureCategory): so a que o usuario abrir e baixada. Sem baixar o catalogo todo e sem cache local.
             resetBrowse();
         }
     }
