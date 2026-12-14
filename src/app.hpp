@@ -641,6 +641,7 @@ struct App {
         if (prefetchDeferFrames <= 0) return;
         if (--prefetchDeferFrames == 0) startPrefetch();
     }
+    std::chrono::steady_clock::time_point prefetchT0_{}; long long prefetchWait0_ = 0;
     void startPrefetch() {
         if (!prefetch || !xt.active) return;
         itemsFromCache_ = false;
@@ -655,6 +656,7 @@ struct App {
         }
         if (jobs.empty()) return;
         say("Carregando categorias 0/" + std::to_string(jobs.size()) + "...");
+        prefetchT0_ = std::chrono::steady_clock::now(); prefetchWait0_ = bgWaitedMs().load();
         const bool bulk = prefetchBulk;
         auto sh = std::make_shared<PfShared>(); sh->total = jobs.size(); sh->ordered = true;      // varias conexoes: a thread principal aplica na ORDEM dos pedidos
         pfs_ = sh;
@@ -777,7 +779,9 @@ struct App {
         if (!got) {
             if (pfs_->finished) {
                 bool empty; { std::lock_guard<std::mutex> l(pfs_->m); empty = pfs_->q.empty(); }      // (o lock tem que soltar ANTES do reset abaixo)
-                if (empty) { if (pfTh_.joinable()) pfTh_.join(); if (loadedCount() > 0) say("Catalogo carregado: " + summaryXt()); pfs_.reset(); if (!itemsFromCache_ && loadedCount() > 0) saveItemsCache(); return true; }
+                if (empty) { if (pfTh_.joinable()) pfTh_.join(); if (loadedCount() > 0) say("Catalogo carregado: " + summaryXt()); pfs_.reset(); if (!itemsFromCache_ && loadedCount() > 0) saveItemsCache();
+            if (xtLog) xtLog("catalogo-prefetch-fim ms=" + std::to_string((long long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - prefetchT0_).count()) + " esperou-usuario-ms=" + std::to_string(bgWaitedMs().load() - prefetchWait0_) + " " + summaryXt());
+            return true; }
             }
             return false;
         }

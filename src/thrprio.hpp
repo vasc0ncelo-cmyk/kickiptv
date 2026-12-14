@@ -31,11 +31,13 @@ struct FgHold {                       // enquanto existir, o segundo plano nao i
     FgHold(const FgHold &) = delete; FgHold &operator=(const FgHold &) = delete;
 };
 // Thread de segundo plano: espera o usuario terminar (ate ~20 s por vez; nunca fica parada para sempre).
+inline std::atomic<long long> &bgWaitedMs() { static std::atomic<long long> t{0}; return t; }      // diagnostico: quanto o segundo plano esperou o usuario
 inline void bgYield() {
     if (!isBgThread()) return;
     for (int i = 0; i < 1000; i++) {
         if (fgBusy().load() == 0 && fgHold().load() == 0 && fgNowMs() - fgLastMs().load() > 1200) return;
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        bgWaitedMs() += 20;
     }
 }
 inline void bgPrio() {
