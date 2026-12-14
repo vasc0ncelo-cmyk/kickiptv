@@ -211,7 +211,7 @@ struct NetClient {
         const auto t1 = std::chrono::steady_clock::now();
         const bool ok = getImpl(url, body, status, maxBytes, userAgent, referer, timeoutSec);
         const auto t2 = std::chrono::steady_clock::now();
-        if (!deadKey.empty() && !ok && std::chrono::duration_cast<std::chrono::milliseconds>(t2 - t1).count() > 3000) {
+        if (!deadKey.empty() && !ok && status == 0 && std::chrono::duration_cast<std::chrono::milliseconds>(t2 - t1).count() > 3000) {
             std::lock_guard<std::mutex> dl(deadMx_); deadHost_[deadKey] = fgNowMs() + 120000;
         }
         const long long wq = std::chrono::duration_cast<std::chrono::milliseconds>(t1 - t0).count(), wn = std::chrono::duration_cast<std::chrono::milliseconds>(t2 - t1).count();
@@ -239,7 +239,7 @@ struct NetClient {
         sceHttpSetRecvTimeOut(tmpl, T);
         int conn = sceHttpCreateConnectionWithURL(tmpl, url.c_str(), 1);
         L("  CreateConnection: " + hex(conn));
-        bool ok = false;
+        bool ok = false, yielded = false;
         if (conn >= 0) {
             int req = sceHttpCreateRequestWithURL(conn, 0 /*GET*/, url.c_str(), 0);
             L("  CreateRequest: " + hex(req));
@@ -261,8 +261,10 @@ struct NetClient {
                         if (n <= 0) break;
                         body.append(buf.data(), n);
                         if (body.size() > maxBytes) break;
+                        // Segundo plano segurando a fila de rede enquanto o usuario espera (video/categoria): larga JA (tentam de novo depois)
+                        if (isBgThread() && (fgBusy().load() > 0 || fgHold().load() > 0)) { yielded = true; break; }
                     }
-                    ok = true;
+                    ok = !yielded;
                 }
                 sceHttpDeleteRequest(req);
             }
@@ -466,13 +468,22 @@ struct NetClient {
     // 'status': 206 = ok | 416 = alem do fim | 200 = o servidor ignorou o Range (nao le o resto: derruba a conexao).
     std::string lastErrInfo; int lastRetryAfter = 0;         // ultimo erro HTTP (>=400) visto em getRange
     bool getRange(Session &s, const std::string &url, uint64_t from, uint64_t to, std::string &body, int &status, uint64_t *total = nullptr, const std::atomic<bool> *cancel = nullptr) {
+        const auto tq0 = std::chrono::steady_clock::now();
+        auto msSince = [](std::chrono::steady_clock::time_point a) { return (long long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - a).count(); };
         bgYield(); FgScope fgs_;
         std::lock_guard<std::recursive_mutex> httpLk(httpMx);
+        const long long msFila = msSince(tq0);
+        long long msConn = 0, msHdr = 0;
+        struct RangeLog { const long long &f, &c, &h; const std::string &b; const int &st; std::chrono::steady_clock::time_point t0; uint64_t from;
+            ~RangeLog() { const long long tot = (long long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+                if (tot > 1500) { char l[200]; snprintf(l, sizeof l, "range-lento off=%llu fila=%lldms conexao=%lldms 1o-byte=%lldms total=%lldms http=%d bytes=%zu", (unsigned long long)from, f, c, h, tot, st, b.size()); trace(l); } } }
+            rangeLog_{msFila, msConn, msHdr, body, status, tq0, from};
         for (int attempt = 0; attempt < 2; attempt++) {
             status = 0; body.clear();
             bool fresh = false;
-            if (s.conn < 0 || s.origin != originOf(url)) { if (!openSession(s, url)) return false; fresh = true; }
+            if (s.conn < 0 || s.origin != originOf(url)) { const auto tc = std::chrono::steady_clock::now(); const bool oks = openSession(s, url); msConn += msSince(tc); if (!oks) return false; fresh = true; }
             int req = sceHttpCreateRequestWithURL(s.conn, 0 /*GET*/, url.c_str(), 0);
+            const auto th0 = std::chrono::steady_clock::now();
             bool ok = false, clean = false;
             size_t want = (size_t)(to - from + 1);
             body.reserve(want);
@@ -481,7 +492,7 @@ struct NetClient {
                 char rb[64]; snprintf(rb, sizeof rb, "bytes=%llu-%llu", (unsigned long long)from, (unsigned long long)to);
                 sceHttpAddRequestHeader(req, "Range", rb, 0);
                 if (sceHttpSendRequest(req, NULL, 0) >= 0 && sceHttpGetStatusCode(req, &status) >= 0) {
-                    ok = true;
+                    ok = true; msHdr += msSince(th0);
                     if (total) {                                          // "Content-Range: bytes 0-0/TOTAL": o tamanho vem numa requisicao so
                         char *hd = nullptr; size_t hn = 0;
                         if (sceHttpGetAllResponseHeaders(req, &hd, &hn) >= 0 && hd && hn) {
