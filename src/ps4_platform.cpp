@@ -4436,6 +4436,7 @@ int main() {
 
 
     Mode mode = Mode::Menu;
+    bool g_prefetchPaused = false;
     Player player;
     Keyboard kbd;
     trace("player-ok");
@@ -5461,6 +5462,7 @@ int main() {
             if (nU + nD + nL + nR > 0) { dirty = true; lastPressT = nowSec(); }
         }
         lap("direcional");
+        if (mode == Mode::Menu && g_prefetchPaused) { g_prefetchPaused = false; try { app.startPrefetch(); } catch (...) {} }   // voltou ao menu: segue carregando o que falta
         if (mode == Mode::Menu) app.prefetchMaybeStart();
         if (mode == Mode::Menu && app.prefetchTick()) dirty = true;      // catalogo do painel chegando: a leitura pesada e feita na thread de rede; aqui so fatias de ~10 ms
         if (mode == Mode::Menu && ui.autoOpenTick()) dirty = true;      // painel Xtream: abre a categoria quando o cursor para nela
@@ -5645,6 +5647,7 @@ int main() {
                 g_recentsDirty = true;
             }
             g_sfx.suspend();                     // fecha a porta de som da interface: o audio do video fica com a porta so dele
+            try { app.stopPrefetch(0.3); g_prefetchPaused = true; } catch (...) {}      // video/live: a rede e a CPU ficam so para ele (senao trava)
             mode = Mode::Play; gotFrame = false; lastWaitDraw = 0;
             g_sys.reset();                       // abrir video pode acender o aviso do sistema por engano: so vale depois de 1,5 s calmo
             presentWait();                       // mostra "Player" antes de bloquear
