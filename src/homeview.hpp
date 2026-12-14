@@ -100,7 +100,8 @@ inline void UI::heroRebuild() {
     if (app.tmdbKey.empty() || !app.heroInfoEnabled) return;
     const Playlist &p = app.list;
     if (heroFirstT_ < 0 && !p.movies.empty()) heroFirstT_ = animT;
-    if (!heroAsked_) { heroAsked_ = true; app.trendingRequest(); }
+    if (!heroAsked_) { heroAsked_ = true; heroAskT_ = animT; app.trendingRequest(); }
+    else if (heroPool_.empty() && hero.empty() && animT - heroAskT_ > 8.0) { heroAskT_ = animT; app.trendingRequest(); }     // a 1a consulta falhou: pede de novo (so refaz se nao houver resposta)
     if (heroLocked_ || !heroPend_.empty() || p.movies.empty()) return;
     if (animT - heroMatchT_ < 2.5) return;                              // procura de novo a cada 2,5 s enquanto o catalogo chega
     heroMatchT_ = animT;

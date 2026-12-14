@@ -1069,21 +1069,33 @@ struct App {
                     std::vector<Trend> tr;
                     time_t t0 = time(nullptr) - 425 * 86400LL; struct tm g{}; gmtime_r(&t0, &g); char since[16]; strftime(since, sizeof since, "%Y-%m-%d", &g);
                     for (int pg = 1; pg <= 3 && !sh->stop && !tk.empty(); pg++) {
+                        for (int tent = 0; tent < 3 && !sh->stop; tent++) {          // rede ocupada com o catalogo: tenta de novo (antes uma falha deixava o carrossel vazio para sempre)
+                        if (tent > 0) std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+                        bool pgOk = false;
                         try {
                             std::string b, u = "https://api.themoviedb.org/3/discover/movie?api_key=" + tk + "&language=pt-BR&region=BR&include_adult=false&sort_by=popularity.desc&primary_release_date.gte=" + since + "&page=" + std::to_string(pg);
                             Json j;
                             if (plat->httpGet(u, b) && jsonParse(b, j))
-                                if (const Json *rs = j.get("results"); rs && rs->isArr())
+                                if (const Json *rs = j.get("results"); rs && rs->isArr()) {
+                                    pgOk = true;
                                     for (const Json &e : rs->arr) {
                                         Trend x; x.id = e.str("id"); x.title = e.str("title"); x.orig = e.str("original_title"); x.overview = e.str("overview");
                                         std::string d = e.str("release_date"); x.year = d.size() >= 4 ? d.substr(0, 4) : "";
                                         std::string bd = e.str("backdrop_path"); if (!bd.empty()) x.backdrop = "https://image.tmdb.org/t/p/w780" + bd;
                                         if (!x.id.empty() && !x.backdrop.empty() && !x.title.empty()) tr.push_back(x);
                                     }
+                                }
                         } catch (...) {}
+                        if (pgOk) break;
+                        }
                         std::this_thread::sleep_for(std::chrono::milliseconds(120));
                     }
-                    { std::lock_guard<std::mutex> l(sh->m); sh->trend = tr; sh->trendDone = true; }
+                    plat->diag("carrossel-tmdb filmes=" + std::to_string(tr.size()));
+                    {
+                        std::lock_guard<std::mutex> l(sh->m);
+                        if (tr.empty() && !sh->stop) sh->asked.erase("T");            // falhou: libera para pedir de novo (a tela repete a cada ~8 s)
+                        else { sh->trend = tr; sh->trendDone = true; }
+                    }
                     continue;
                 }
                 HeroInfo hi; std::string body; Json j; std::string tmdbId;

@@ -579,7 +579,7 @@ struct UI {
     std::set<std::string> heroShown_;                 // chaves ja mostradas (nao repete ate passar por todos)
     std::unordered_map<std::string, uint32_t> heroIdx_;   // nome normalizado -> filme do catalogo
     size_t heroIdxN_ = 0, heroMatchN_ = 0;            // tamanho do catalogo quando o indice/cruzamento foi feito
-    double heroFirstT_ = -1, heroMatchT_ = -10, heroPendT_ = 0;
+    double heroFirstT_ = -1, heroMatchT_ = -10, heroPendT_ = 0, heroAskT_ = 0;
     bool heroLocked_ = false;                         // banner fixo (o catalogo que continua chegando nao troca os filmes)
     bool heroAsked_ = false, heroTrendFail_ = false, heroWantSwap_ = false;
     int heroSetNo_ = 0;

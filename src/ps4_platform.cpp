@@ -188,7 +188,7 @@ struct NetClient {
         std::string deadKey;
         // O PAINEL IPTV (player_api.php) fica de fora: login/categorias/catalogo sao o que o usuario espera. Paineis costumam demorar varios
         // segundos na 1a resposta; cortar em 4 s e marcar o painel como "morto" por 2 min deixava as categorias lentas ou sem carregar.
-        const bool isPanel = url.find("player_api.php") != std::string::npos;
+        const bool isPanel = url.find("player_api.php") != std::string::npos || url.find("api.themoviedb.org/3/discover/") != std::string::npos;     // (+ lista de filmes em alta do carrossel: com timeout de 4 s falhava enquanto o catalogo baixava)
         if (isBgThread() && !isPanel) {
             size_t ha = url.find("://"); ha = ha == std::string::npos ? 0 : ha + 3; size_t he = url.find_first_of("/?:", ha);
             deadKey = url.substr(ha, he == std::string::npos ? std::string::npos : he - ha);
