@@ -474,9 +474,9 @@ struct NetClient {
     bool getRange(Session &s, const std::string &url, uint64_t from, uint64_t to, std::string &body, int &status, uint64_t *total = nullptr, const std::atomic<bool> *cancel = nullptr) {
         const auto tq0 = std::chrono::steady_clock::now();
         auto msSince = [](std::chrono::steady_clock::time_point a) { return (long long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - a).count(); };
-        // Stream do player: NUNCA bgYield longo (fgHold fica ativo durante o open e matava o proprio video com fila=20s).
-        if (isBgThread()) bgYield();
-        FgScope fgs_;
+        // Stream do player = pedido do USUARIO, sempre: NUNCA espera o segundo plano (bgYield). A thread do mpv/leitura antecipada conta como
+        // "segundo plano" e o proprio FgHold do video fazia o 1o pedido esperar 20 s (log: fila=20813ms, servidor respondeu em 874 ms).
+        struct FgAlways { FgAlways() { fgBusy()++; } ~FgAlways() { fgLastMs() = fgNowMs(); fgBusy()--; } } fgs_;
         std::unique_lock<std::recursive_mutex> httpLk(httpMx, std::defer_lock);
         // Espera a fila geral so ~0,3 s. Antes travava ate a fila esvaziar (capas/TMDB/Kick) e o 1o pedido do video passava dos 15 s do mpv.
         // Sem a fila: o pedido usa a PROPRIA conexao do stream (como o catalogo e as capas ja fazem), nao precisa esperar ninguem.
