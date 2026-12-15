@@ -5732,7 +5732,39 @@ int main() {
                 return false;
             };
             trace("player-start");
-            { FgHold holdNet; releaseBgConnections(); player.start(url, title); }     // o segundo plano nao inicia downloads enquanto o video abre
+            {
+                FgHold holdNet; releaseBgConnections();     // o segundo plano nao inicia downloads enquanto o video abre
+                // "Aquecimento": a 1a abertura do filme/serie falhava e a 2a funcionava. Um pedido pequeno ao proprio link (so o comeco, com
+                // timeout curto, sem mostrar nada) faz o papel da 1a tentativa; depois o video abre como na 2a. Ate 2 pedidos, so se o 1o nao responder.
+                if (urlIsVodMedia(url.c_str())) {
+                    try {
+                        NetClient::Session ws; ws.connSec = 4; ws.recvSec = 5;
+                        const std::string wu = kickEncodeUrl(url.c_str());
+                        for (int w = 0; w < 2 && !g_quitting; w++) {
+                            if (!g_net.openSession(ws, wu)) break;
+                            std::string wb; int wst = 0; const auto tw = std::chrono::steady_clock::now();
+                            const bool wok = g_net.getRange(ws, wu, 0, 16 * 1024 - 1, wb, wst);
+                            char tb[120]; snprintf(tb, sizeof tb, "aquecimento %d got=%d http=%d bytes=%zu em=%lldms", w + 1, wok ? 1 : 0, wst, wb.size(),
+                                                   (long long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - tw).count());
+                            trace(tb);
+                            g_net.closeSession(ws);
+                            if (wok) break;
+                        }
+                    } catch (...) {}
+                }
+                player.start(url, title);
+                // A 1a abertura do filme/serie as vezes falha (conexao "fria" com o painel) e a 2a funciona. Em vez de mostrar erro e fazer o
+                // usuario clicar de novo, o app repete sozinho (ate 2 vezes) antes de desistir.
+                for (int rt = 0; rt < 2 && player.failed && !player.cancelled && !g_quitting && urlIsVodMedia(url.c_str()); rt++) {
+                    if (sysWantsStop()) break;
+                    for (const std::string &l : player.log) trace(("abrir-log " + l).c_str());
+                    trace("abrir-nova-tentativa");
+                    player.stop();
+                    sceKernelUsleep(300000);
+                    releaseBgConnections();
+                    player.start(url, title);
+                }
+            }
             player.quietWait = false; player.waitLabel.clear();   // so vale para esta abertura
             g_reconnectBg.clear(); g_reconnectBg.shrink_to_fit();
             if (player.cancelled) { player.cancelled = false; mode = Mode::Menu; dirty = true; trace("player-cancelado"); continue; }
