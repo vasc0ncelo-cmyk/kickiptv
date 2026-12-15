@@ -1107,7 +1107,7 @@ void poll() {
     // Audio que NUNCA comecou neste arquivo (ex.: episodio seguinte de uma serie sem som): o video ja roda ha mais de 4 s, ha faixa de audio,
     // e o backend de audio nao foi chamado nenhuma vez. O vigia acima nao pega isso (so age se o audio ja estava tocando). Recarrega a saida de
     // audio do mpv (comando "ao-reload"): ele abre o dispositivo de novo. Ate 3 tentativas por arquivo.
-    if (g_open && !g_paused && !g_buffering && g_everRendered && g_aoReloadN < 3 && g_audCb.load() == g_audCbBase) {
+    if (g_open && !g_paused && !g_buffering && g_everRendered && g_aoReloadN < 6 && g_audCb.load() == g_audCbBase) {
         const auto nw = std::chrono::steady_clock::now();
         if (std::chrono::duration_cast<std::chrono::milliseconds>(nw - g_aoReloadT).count() >= 4000) {
             const std::string ac = propStr("audio-codec-name");
@@ -1116,7 +1116,10 @@ void poll() {
                 char tb[140]; snprintf(tb, sizeof tb, "mpv-sem-audio #%d: video rodando, audio nunca iniciou (codec=%s) -> ao-reload", g_aoReloadN, ac.c_str());
                 logBoth(tb);
                 const char *c[] = {"ao-reload", nullptr}; mpv_command_async(g_mpv, 0, c);
-            } else g_aoReloadT = nw;
+            } else {                                             // nenhuma faixa de audio ativa: pede a selecao automatica (voltou ao episodio e ficou mudo)
+                g_aoReloadT = nw;
+                if (g_mpv) mpv_set_property_string(g_mpv, "aid", "auto");
+            }
         }
     }
 #endif
@@ -1454,10 +1457,10 @@ bool shOpen(const SDL_AudioSpec *want, SDL_AudioSpec *got) {
     std::lock_guard<std::mutex> cl(g_shCtl);
     if (g_shCur || !want || !want->callback) return false;
     int p = -1;
-    for (int t = 0; t < 8; t++) {                                  // ate ~1,2 s: a porta recem-fechada pode demorar a ficar livre
+    for (int t = 0; t < 20; t++) {                                 // ate ~3 s: a porta recem-fechada pode demorar a ficar livre (voltar a uma serie depois de outro video)
         p = sceAudioOutOpen(0xFF /*usuario do sistema*/, ORBIS_AUDIO_OUT_PORT_TYPE_MAIN, 0, kShGrain, 48000, ORBIS_AUDIO_OUT_PARAM_FORMAT_S16_STEREO);
         if (p > 0) break;
-        char b[80]; snprintf(b, sizeof b, "sdl-shim: sceAudioOutOpen falhou rc=%d (tentativa %d/8)", p, t + 1); mpv_player::tr(b);
+        char b[80]; snprintf(b, sizeof b, "sdl-shim: sceAudioOutOpen falhou rc=%d (tentativa %d/20)", p, t + 1); mpv_player::tr(b);
         sceKernelUsleep(150000);
     }
     if (p <= 0) return false;

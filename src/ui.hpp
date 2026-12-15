@@ -720,7 +720,7 @@ struct UI {
     int detailFocus = 0;       // 0 Assistir, 1 temporadas, 2 episodios
     int detailEpCur = 0;
     // Aberta por "Assistido recentemente": dois botoes ("Continuar de MM:SS" e "Assistir do inicio"); detailBtn: 0 continuar, 1 inicio
-    long long detailResumeSec = 0; std::string detailResumeUrl, detailResumeTitle; int detailBtn = 0;
+    long long detailResumeSec = 0; std::string detailResumeUrl, detailResumeTitle, detailResumeEp; int detailBtn = 0;   // detailResumeEp: "T1 E3" (so serie)
     int detailEpScroll = 0, detailSeaScroll = 0;   // primeiro cartao / aba visivel
     std::vector<int> detailSeasons;
     DetailMeta detailMeta;
@@ -2360,6 +2360,7 @@ public:
                         detailEpScroll = ei >= kDetEps ? ei - kDetEps + 1 : 0;
                         detailSeaScroll = si >= kDetTabs ? si - kDetTabs + 1 : 0;
                         detailResumeSec = r.pos; detailResumeUrl = r.id; detailResumeTitle = r.title; detailBtn = 0; detailFocus = 0;
+                        detailResumeEp = "T" + std::to_string(detailSeasons[si]) + " E" + std::to_string(ei + 1);      // mostra em qual episodio parou
                         return;
                     }
             }

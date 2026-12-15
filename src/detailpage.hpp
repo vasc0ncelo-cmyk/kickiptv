@@ -48,7 +48,7 @@ inline void star(Renderer &r, float cx, float cy, float R, unsigned c) {
 
 // ---------------- Abrir ----------------
 inline void UI::openMovieDetail(const Entry &e, const std::string &category) {
-    detailResumeSec = 0; detailBtn = 0;
+    detailResumeSec = 0; detailResumeEp.clear(); detailBtn = 0;
     detailBackHome = false;
     detailSeries = false;
     std::string y, q;
@@ -67,7 +67,7 @@ inline void UI::openMovieDetail(const Entry &e, const std::string &category) {
     app.say(e.url.empty() ? "Este filme nao tem link de video" : "Detalhes do filme");
 }
 inline void UI::openSeriesDetail(const std::string &name, const std::string &category) {
-    detailResumeSec = 0; detailBtn = 0;
+    detailResumeSec = 0; detailResumeEp.clear(); detailBtn = 0;
     detailBackHome = false;
     detailSeries = true;
     std::string y, q;
@@ -360,7 +360,7 @@ inline void UI::renderDetail(Renderer &r) {
         };
         if (detailResumeSec > 0) {            // 2 botoes: mais largos e com letra menor, para caber "Continuar de 1:02:05"
             const int w2 = S(450);
-            drawBtn(bx, w2, "Continuar de " + fmtTime(detailResumeSec), detailFocus == 0 && detailBtn == 0, 40, 92, 23.5f);
+            drawBtn(bx, w2, "Continuar " + (detailSeries && !detailResumeEp.empty() ? detailResumeEp + " " : std::string()) + "de " + fmtTime(detailResumeSec), detailFocus == 0 && detailBtn == 0, 40, 92, 23.5f);
             drawBtn(bx + w2 + S(24), w2, "Assistir do início", detailFocus == 0 && detailBtn == 1, 40, 92, 23.5f);
         } else {
             drawBtn(bx, bw, "Assistir Agora", detailFocus == 0, 78, 131, 25.3f);
