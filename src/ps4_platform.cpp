@@ -387,7 +387,7 @@ struct NetClient {
 
     // ---- Sessao com conexao reaproveitada (keep-alive): o alimentador HLS baixa playlist + segmentos do MESMO servidor
     // varias vezes por segundo. Antes cada GET criava conexao nova (handshake TLS completo no CPU fraco do PS4).
-    struct Session { int tmpl = -1, conn = -1; std::string origin; unsigned recvSec = 8; };
+    struct Session { int tmpl = -1, conn = -1; std::string origin; unsigned recvSec = 8, connSec = 15; };
     static std::string originOf(const std::string &url) {
         size_t se = url.find("://");
         if (se == std::string::npos) return "";
@@ -401,8 +401,8 @@ struct NetClient {
         std::lock_guard<std::recursive_mutex> lk(sessMx);
         if (s.conn >= 0) sceHttpDeleteConnection(s.conn);
         if (s.tmpl >= 0) sceHttpDeleteTemplate(s.tmpl);
-        unsigned keep = s.recvSec;
-        s = Session(); s.recvSec = keep;
+        unsigned keep = s.recvSec, keepC = s.connSec;
+        s = Session(); s.recvSec = keep; s.connSec = keepC;
     }
     bool openSession(Session &s, const std::string &url) {
         std::lock_guard<std::recursive_mutex> lk(sessMx);
@@ -413,7 +413,7 @@ struct NetClient {
         if (s.tmpl < 0) { netErr("template", s.tmpl); s.tmpl = -1; return false; }
         sceHttpsDisableOption(s.tmpl, 0x1F);
         sceHttpSetAutoRedirect(s.tmpl, 1);
-        const unsigned T = 15 * 1000 * 1000, TR = s.recvSec * 1000u * 1000u;   // conexao 15 s; envio/recepcao 8 s (conexao morta no meio de um segmento nao trava mais 15 s)
+        const unsigned T = s.connSec * 1000u * 1000u, TR = s.recvSec * 1000u * 1000u;   // conexao 15 s; envio/recepcao 8 s (conexao morta no meio de um segmento nao trava mais 15 s)
         sceHttpSetResolveTimeOut(s.tmpl, T);
         sceHttpSetConnectTimeOut(s.tmpl, T);
         sceHttpSetSendTimeOut(s.tmpl, TR);
@@ -478,12 +478,14 @@ struct NetClient {
         if (isBgThread()) bgYield();
         FgScope fgs_;
         std::unique_lock<std::recursive_mutex> httpLk(httpMx, std::defer_lock);
-        for (int spin = 0; spin < 200; spin++) {   // ate ~2 s tentando; segundo plano deve soltar com fgHold
+        // Espera a fila geral so ~0,3 s. Antes travava ate a fila esvaziar (capas/TMDB/Kick) e o 1o pedido do video passava dos 15 s do mpv.
+        // Sem a fila: o pedido usa a PROPRIA conexao do stream (como o catalogo e as capas ja fazem), nao precisa esperar ninguem.
+        for (int spin = 0; spin < 30; spin++) {
             if (cancel && cancel->load()) { status = 0; body.clear(); return false; }
             if (httpLk.try_lock()) break;
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
         }
-        if (!httpLk.owns_lock()) httpLk.lock();
+        if (!httpLk.owns_lock()) trace("range-sem-fila (httpMx ocupado: segue pela conexao propria)");
         const long long msFila = msSince(tq0);
         long long msConn = 0, msHdr = 0;
         struct RangeLog { const long long &f, &c, &h; const std::string &b; const int &st; std::chrono::steady_clock::time_point t0; uint64_t from;
@@ -749,11 +751,24 @@ static void *kickMpvOpen(void * /*ud*/, const char *url0, uint64_t *size_out) {
     auto *s = new KickMpvStream();
     s->url = url;
     const std::string hostTag = kickUrlHost(url);
-    if (!g_net.openSession(s->sess, s->url)) { trace(("mpv-open-sessao-falhou " + hostTag + " (endereco recusado pelo PS4)").c_str()); delete s; return nullptr; }
-    s->opened = true;
-    std::string tip; int st = 0; uint64_t total = 0;
-    bool got = g_net.getRange(s->sess, s->url, 0, kMpvFirst - 1, tip, st, &total);
-    { char tb[200]; snprintf(tb, sizeof tb, "mpv-open-1o-pedido got=%d http=%d bytes=%zu total=%llu ", got ? 1 : 0, st, tip.size(), (unsigned long long)total); trace((std::string(tb) + hostTag).c_str()); }
+    // Timeouts CURTOS no stream: conexao 4 s, resposta 5 s por leitura. Painel que nao responde ao 1o pedido (acontece) e refeito numa
+    // conexao NOVA em vez de esperar 15 s a toa; sao ate 3 tentativas (a abertura do mpv espera ~30 s).
+    s->sess.connSec = 4; s->sess.recvSec = 5;
+    std::string tip; int st = 0; uint64_t total = 0; bool got = false;
+    for (int tent = 0; tent < 3 && !s->cancelled.load(); tent++) {
+        if (tent > 0) { g_net.closeSession(s->sess); s->opened = false; sceKernelUsleep(150000); }
+        if (!s->opened) {
+            if (!g_net.openSession(s->sess, s->url)) { trace(("mpv-open-sessao-falhou " + hostTag + " (endereco recusado pelo PS4)").c_str()); continue; }
+            s->opened = true;
+        }
+        tip.clear(); st = 0; total = 0;
+        const auto tq = std::chrono::steady_clock::now();
+        got = g_net.getRange(s->sess, s->url, 0, kMpvFirst - 1, tip, st, &total);
+        { char tb[220]; snprintf(tb, sizeof tb, "mpv-open-1o-pedido tent=%d got=%d http=%d bytes=%zu total=%llu em=%lldms ", tent + 1, got ? 1 : 0, st, tip.size(), (unsigned long long)total,
+                                 (long long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - tq).count()); trace((std::string(tb) + hostTag).c_str()); }
+        if (got) break;                                       // o servidor respondeu (bom ou erro): o tratamento abaixo cuida do status
+    }
+    if (!s->opened) { delete s; return nullptr; }
     if (got && st == 429) {                                  // "muitas consultas": espera o que o servidor pediu (no maximo 4 s) e tenta de novo uma vez
         trace(("mpv-open-429 " + g_net.lastErrInfo).c_str());
         const int wait = std::min(4, std::max(1, g_net.lastRetryAfter));
@@ -4431,7 +4446,7 @@ int main() {
     app.heroInfoEnabled = true;
     app.tmdbKey = tmdbKey();
     app.xtLog = [](const std::string &m) { trace(m.c_str()); };         // diagnostico: tempo de cada categoria / conexao ao painel
-    app.prefetchBulk = !expFlag("kickiptv_sem_bulk");   // 1a vez (sem copia): 3 pedidos grandes (1 por aba, em sequencia) em vez de ~100 pequenos; se falhar cai sozinho no modo por categoria. Desligar: arquivo vazio /data/kickiptv_sem_bulk
+    app.prefetchBulk = expFlag("kickiptv_com_bulk");   // 1a vez (sem copia): 3 pedidos grandes (1 por aba, em sequencia) em vez de ~100 pequenos; se falhar cai sozinho no modo por categoria. Desligar: arquivo vazio /data/kickiptv_sem_bulk
     app.prefetch = true;                       // "Carregando categorias N/M": uma categoria por vez em segundo plano (pedidos pequenos, sem catalogo de 18 MB)
     pf.app = &app;
     UI ui(app);
