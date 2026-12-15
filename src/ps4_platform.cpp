@@ -4220,7 +4220,7 @@ struct Player {
         }
         // quietWait (troca de qualidade / reconexao): so spinner central, sem log de diagnostico
         // abertura normal: tela limpa por ate 25s; so depois mostra o log (se ainda nao abriu)
-        const bool showClean = !failed;                      // o log de diagnostico so aparece se falhar
+        const bool showClean = true;                         // NUNCA mostra tela de erro (texto vermelho / log de diagnostico): sempre a tela limpa "Abrindo..."; o diagnostico vai so para o /data/kickiptv.log
         if (showClean) {
             int cx = r.W / 2, cy = r.H / 2 - 40;
             int pulse = (int)(((int)(nowSec() * 3)) % 3);
@@ -5161,7 +5161,7 @@ int main() {
                     continue;
                 }
                 if (liveKick && (st.failed || st.eof)) {                    // acabou ou desistiu de reconectar: volta ao menu (nunca "loop de canal" numa live morta)
-                    if (st.failed) app.say("Falha na reprodução: " + st.error);
+                    if (st.failed) trace(("falha-reproducao (sem aviso na tela) " + st.error).c_str());
                     player.stop(); player.quietWait = false; player.waitLabel.clear();
                     player.epUrls.clear(); player.epTitles.clear(); player.epIndex = -1;
                     mode = Mode::Menu; dirty = true; sceKernelUsleep(16000); continue;
@@ -5197,7 +5197,7 @@ int main() {
                     player.epIndex++;
                     requeue(player.epUrls[player.epIndex], player.epTitles[player.epIndex], player.epIndex);
                 } else {
-                    if (st.failed) app.say("Falha na reprodução: " + st.error);
+                    if (st.failed) trace(("falha-reproducao (sem aviso na tela) " + st.error).c_str());
                     player.stop(); player.quietWait = false; player.waitLabel.clear();
                     player.epUrls.clear(); player.epTitles.clear(); player.epIndex = -1;
                     mode = Mode::Menu; dirty = true;
@@ -5284,7 +5284,7 @@ int main() {
                     if (st.positionSec > 1.0) {
                         if (noFrSince == 0) noFrSince = tn;
                         if (tn - noFrSince > 6.0) {
-                            player.waitNote = "O som ja toca, mas o video nao desenha (formato pesado demais para o PS4?)  -  O volta";
+                            player.waitNote = "Carregando o video...";
                             if (!noFrLogged) { noFrLogged = true; char tb[120]; snprintf(tb, sizeof tb, "mpv-sem-quadro pos=%.1f buf=%d%% (veja as linhas [kick-hw] carregado acima)", st.positionSec, st.bufferPct); trace(tb); }
                         }
                     } else { noFrSince = 0; noFrLogged = false; }
@@ -5677,7 +5677,7 @@ int main() {
                 hls = app.resolveKickHls(slug, &err);
             }
             if (hls.empty()) {
-                app.say("Nao foi possivel reconectar @" + slug + ": " + (err.empty() ? std::string("sem stream") : err));
+                // (sem aviso na tela: so volta ao menu; o motivo fica no log abaixo)
                 trace(("kick-reconexao-falhou " + err).c_str());
                 player.failed = false;
                 // sem tela de erro: volta direto ao menu (o motivo fica na barra de status)
@@ -5775,7 +5775,7 @@ int main() {
                 for (size_t i = player.log.size(); i-- > 0;) { if (player.log[i].compare(0, 4, "ERRO") == 0) { why = player.log[i]; break; } }
                 if (why.empty() && !player.log.empty()) why = player.log.back();
                 for (const std::string &l : player.log) trace(("abrir-log " + l).c_str());
-                app.say("Nao foi possivel abrir: " + (why.empty() ? std::string("sem resposta do servidor") : why));
+                trace(("abrir-falhou (sem aviso na tela) " + why).c_str());       // nada aparece na tela: so volta ao menu; o motivo fica no /data/kickiptv.log
                 player.stop();
                 autoMode = false;
                 mode = Mode::Menu;
