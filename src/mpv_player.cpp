@@ -1389,6 +1389,9 @@ thread_local int tlLockDepth = 0;
 std::atomic<bool> g_shInit{false}, g_shPause{true};
 ShInst *g_shCur = nullptr;
 std::atomic<int> g_shReopens{0};
+// PORTA UNICA reaproveitada entre videos. O log mostrou: cada abertura devolvia um handle novo (...919, 918, ... 912) e o sceAudioOutClose NAO
+// devolvia a vaga: no 9o video o sceAudioOutOpen falhava (rc=-2144993275) e o app ficava SEM SOM ate reiniciar. Agora abre uma vez e so reabre se a porta cair.
+std::atomic<int> g_shPort{-1};
 long long shNowMs() { return (long long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 
 // Recupera o dispositivo de audio SEM mexer no mpv nem no video: fecha a porta (ignora erro: pode ja estar invalida) e abre outra.
@@ -1396,6 +1399,7 @@ long long shNowMs() { return (long long)std::chrono::duration_cast<std::chrono::
 void shReopenPort(ShInst *in) {
     const int old = in->port.load();
     sceAudioOutClose(old);
+    { int ex = old; g_shPort.compare_exchange_strong(ex, -1); }          // a porta persistente caiu: a proxima abertura cria outra
     int p = -1;
     for (int t = 0; t < 5 && in->run.load(); t++) {
         p = sceAudioOutOpen(0xFF, ORBIS_AUDIO_OUT_PORT_TYPE_MAIN, 0, kShGrain, 48000, ORBIS_AUDIO_OUT_PARAM_FORMAT_S16_STEREO);
@@ -1407,6 +1411,7 @@ void shReopenPort(ShInst *in) {
     char b[96];
     if (p > 0) {
         in->port.store(p);
+        g_shPort.store(p);
         snprintf(b, sizeof b, "sdl-shim: audio reaberto port=%d (antes %d) #%d", p, old, ++g_shReopens);
     } else {
         snprintf(b, sizeof b, "sdl-shim: reabrir o audio falhou rc=%d (tenta de novo)", p);
@@ -1456,14 +1461,19 @@ bool shOpen(const SDL_AudioSpec *want, SDL_AudioSpec *got) {
     if (g_shCur) { mpv_player::tr("sdl-shim: audio anterior ainda aberto: fechando antes de abrir o novo"); shClose(); }
     std::lock_guard<std::mutex> cl(g_shCtl);
     if (g_shCur || !want || !want->callback) return false;
-    int p = -1;
-    for (int t = 0; t < 20; t++) {                                 // ate ~3 s: a porta recem-fechada pode demorar a ficar livre (voltar a uma serie depois de outro video)
-        p = sceAudioOutOpen(0xFF /*usuario do sistema*/, ORBIS_AUDIO_OUT_PORT_TYPE_MAIN, 0, kShGrain, 48000, ORBIS_AUDIO_OUT_PARAM_FORMAT_S16_STEREO);
-        if (p > 0) break;
-        char b[80]; snprintf(b, sizeof b, "sdl-shim: sceAudioOutOpen falhou rc=%d (tentativa %d/20)", p, t + 1); mpv_player::tr(b);
-        sceKernelUsleep(150000);
+    int p = g_shPort.load();
+    if (p > 0) {
+        char b[80]; snprintf(b, sizeof b, "sdl-shim: reaproveitando a porta de audio port=%d", p); mpv_player::tr(b);
+    } else {
+        for (int t = 0; t < 20; t++) {                             // ate ~3 s
+            p = sceAudioOutOpen(0xFF /*usuario do sistema*/, ORBIS_AUDIO_OUT_PORT_TYPE_MAIN, 0, kShGrain, 48000, ORBIS_AUDIO_OUT_PARAM_FORMAT_S16_STEREO);
+            if (p > 0) break;
+            char b[80]; snprintf(b, sizeof b, "sdl-shim: sceAudioOutOpen falhou rc=%d (tentativa %d/20)", p, t + 1); mpv_player::tr(b);
+            sceKernelUsleep(150000);
+        }
+        if (p <= 0) return false;
+        g_shPort.store(p);
     }
-    if (p <= 0) return false;
     ShInst *in = new ShInst;
     in->port = p; in->fn = want->callback; in->ud = want->userdata;
     g_shPause.store(true);
@@ -1473,7 +1483,7 @@ bool shOpen(const SDL_AudioSpec *want, SDL_AudioSpec *got) {
         ok = pthread_create(&in->th, &at, shAudioMain, in) == 0;
         pthread_attr_destroy(&at);
     }
-    if (!ok) { sceAudioOutClose(p); delete in; mpv_player::tr("sdl-shim: nao criou a thread"); return false; }
+    if (!ok) { delete in; mpv_player::tr("sdl-shim: nao criou a thread"); return false; }          // (a porta fica guardada para a proxima abertura)
     g_shCur = in;
     if (got) {
         *got = *want;
@@ -1495,13 +1505,13 @@ void shClose() {
     const int port = in->port;
     if (in->done.load()) {
         pthread_join(in->th, nullptr);
-        sceAudioOutClose(port);
-        delete in;
+        delete in;                                  // NAO fecha a porta: fica aberta para o proximo video (fechar nao devolvia a vaga)
     } else {
         pthread_detach(in->th);
         mpv_player::tr("sdl-shim: thread de audio demorou a sair (solta)");
         // a porta so fecha quando a thread sair do sceAudioOutOutput: fecha agora (desbloqueia a saida) e a thread se apaga
         sceAudioOutClose(port);
+        { int ex = port; g_shPort.compare_exchange_strong(ex, -1); }
         if (in->orphan.exchange(true)) delete in;
     }
     mpv_player::tr("sdl-shim: audio fechado");
