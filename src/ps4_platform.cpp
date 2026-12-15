@@ -199,13 +199,15 @@ struct NetClient {
             }
             if (timeoutSec > 4) timeoutSec = 4;
         }
+        // Video abrindo/tocando (fgHold): segundo plano NEM tenta a fila — senao o 1o Range do filme espera 20 s (log: fila=20824ms).
+        if (isBgThread() && fgHold().load() > 0) { status = 0; body.clear(); return false; }
         const auto t0 = std::chrono::steady_clock::now();
         std::unique_lock<std::recursive_mutex> httpLk(httpMx);
-        // Segundo plano que ja estava na fila do mutex quando o usuario pediu algo: devolve a vez (o mutex nao e justo e a categoria
-        // escolhida esperava varios downloads do catalogo).
-        for (int k = 0; isBgThread() && k < 50 && fgBusy().load() > 0; k++) {
+        // Segundo plano que ja estava na fila: devolve a vez ao pedido do usuario (categoria/video).
+        for (int k = 0; isBgThread() && k < 50 && (fgBusy().load() > 0 || fgHold().load() > 0); k++) {
             httpLk.unlock();
-            std::this_thread::sleep_for(std::chrono::milliseconds(40));
+            if (fgHold().load() > 0) { status = 0; body.clear(); return false; }
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
             httpLk.lock();
         }
         const auto t1 = std::chrono::steady_clock::now();
@@ -425,7 +427,9 @@ struct NetClient {
     // Leitura interrompida no meio (erro de rede) conta como falha: antes devolvia o segmento cortado como se fosse bom.
     // maxSecs > 0: prazo TOTAL da resposta. O timeout do sceHttp vale por leitura; uma conexao que entrega bytes devagar nunca estourava.
     bool getKA(Session &s, const std::string &url, std::string &body, int &status, size_t maxBytes = 1536 * 1024, double maxSecs = 0, bool abortOnHold = false) {
+        if (abortOnHold && fgHold().load() > 0) { status = 0; body.clear(); return false; }
         for (int attempt = 0; attempt < 2; attempt++) {
+            if (abortOnHold && fgHold().load() > 0) { status = 0; body.clear(); return false; }
             status = 0; body.clear();
             struct timespec t0; clock_gettime(CLOCK_MONOTONIC, &t0);
             bool fresh = false;
@@ -470,8 +474,16 @@ struct NetClient {
     bool getRange(Session &s, const std::string &url, uint64_t from, uint64_t to, std::string &body, int &status, uint64_t *total = nullptr, const std::atomic<bool> *cancel = nullptr) {
         const auto tq0 = std::chrono::steady_clock::now();
         auto msSince = [](std::chrono::steady_clock::time_point a) { return (long long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - a).count(); };
-        bgYield(); FgScope fgs_;
-        std::lock_guard<std::recursive_mutex> httpLk(httpMx);
+        // Stream do player: NUNCA bgYield longo (fgHold fica ativo durante o open e matava o proprio video com fila=20s).
+        if (isBgThread()) bgYield();
+        FgScope fgs_;
+        std::unique_lock<std::recursive_mutex> httpLk(httpMx, std::defer_lock);
+        for (int spin = 0; spin < 200; spin++) {   // ate ~2 s tentando; segundo plano deve soltar com fgHold
+            if (cancel && cancel->load()) { status = 0; body.clear(); return false; }
+            if (httpLk.try_lock()) break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        if (!httpLk.owns_lock()) httpLk.lock();
         const long long msFila = msSince(tq0);
         long long msConn = 0, msHdr = 0;
         struct RangeLog { const long long &f, &c, &h; const std::string &b; const int &st; std::chrono::steady_clock::time_point t0; uint64_t from;
@@ -983,7 +995,7 @@ struct Ps4Platform : Platform {
             thread_local int slot = -1;
             if (slot < 0) slot = nextSlot.fetch_add(1) % kSlots;
             bgYield();
-            if (g_quitting) return false;
+            if (g_quitting || fgHold().load() > 0) return false;   // video na frente: solta o catalogo
             std::lock_guard<std::mutex> lk(smx[slot]);
             sess[slot].recvSec = 20;
             bool ok = false;
