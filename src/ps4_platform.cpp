@@ -663,6 +663,27 @@ static std::string kickUrlHost(const char *u) {
     const char *e = p; while (*e && *e != '/' && *e != '?' && *e != ':') e++;
     return std::string(p, (size_t)(e - p));
 }
+// Canal que o painel responde 404/403: o mesmo canal costuma existir em outra forma de endereco (com/sem "/live/", com/sem ".ts"). Devolve as
+// variantes ainda nao tentadas (a original fica de fora), na ordem em que vale tentar.
+static std::vector<std::string> kickLiveAlts(const std::string &url) {
+    std::vector<std::string> out;
+    const size_t se = url.find("://");
+    if (se == std::string::npos) return out;
+    const size_t hs = url.find('/', se + 3);
+    if (hs == std::string::npos || url.find_first_of("?#", hs) != std::string::npos) return out;
+    const std::string base = url.substr(0, hs + 1), path = url.substr(hs + 1);
+    const bool hasLive = path.compare(0, 5, "live/") == 0;
+    const std::string core = hasLive ? path.substr(5) : path;                    // usuario/senha/ID[.ts]
+    const size_t sl = core.rfind('/'); if (sl == std::string::npos) return out;
+    const std::string idpart = core.substr(sl + 1), pre = core.substr(0, sl + 1);
+    const bool hasTs = idpart.size() > 3 && idpart.compare(idpart.size() - 3, 3, ".ts") == 0;
+    const std::string idOther = hasTs ? idpart.substr(0, idpart.size() - 3) : idpart + ".ts";
+    auto add = [&](const std::string &u) { if (u != url && std::find(out.begin(), out.end(), u) == out.end()) out.push_back(u); };
+    add(base + (hasLive ? "" : "live/") + pre + idpart);          // so o prefixo /live/ alterna
+    add(base + (hasLive ? "live/" : "") + pre + idOther);         // so a extensao .ts alterna
+    add(base + (hasLive ? "" : "live/") + pre + idOther);         // os dois
+    return out;
+}
 static void *kickMpvOpen(void * /*ud*/, const char *url0, uint64_t *size_out) {
     if (!url0 || !*url0) { trace("mpv-open-url-vazia"); return nullptr; }
     if (!strncmp(url0, "kicklive://", 11)) return kickLiveOpen(size_out);
@@ -684,6 +705,7 @@ static void *kickMpvOpen(void * /*ud*/, const char *url0, uint64_t *size_out) {
                 std::thread([lh] {                                   // solta sozinha quando o stop chega (a leitura de rede volta ou da timeout)
                   try {                                                // excecao solta numa thread = terminate = app fecha: vira "falha" e o app reabre o canal
                     int fails = 0, cycles = 0; bool first = true;
+                    std::vector<std::string> alts = kickLiveAlts(lh->url); size_t altI = 0;
                     // Emenda entre reconexoes: o painel fecha a conexao de tempos em tempos e a nova REPETE o que ja foi entregue (e as vezes
                     // reinicia o relogio). O emendador alinha em pacotes de 188 bytes, descarta a repeticao e mantem PCR/PTS continuos.
                     TsSplicer sp;
@@ -711,6 +733,11 @@ static void *kickMpvOpen(void * /*ud*/, const char *url0, uint64_t *size_out) {
                             trace(eb);
                         }
                         if (lh->stop.load() || r == -2) break;
+                        if (r == -1 && (status == 404 || status == 403) && lh->total.load() == 0 && altI < alts.size()) {   // canal "nao existe" nesse endereco: tenta as variantes
+                            lh->url = alts[altI++];
+                            { char vb[120]; snprintf(vb, sizeof vb, "canal-tenta-variante %zu/%zu (http=%d)", altI, alts.size(), status); trace(vb); }
+                            continue;
+                        }
                         if (r == -1) { lh->failed = true; break; }       // servidor recusou
                         cycles++;
                         if (pos > 0) fails = 0; else if (++fails > 6) { lh->failed = true; break; }
