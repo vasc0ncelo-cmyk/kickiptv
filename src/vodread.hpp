@@ -23,7 +23,7 @@ struct Config {
     uint64_t firstChunk = 1u << 20;  // 1o bloco (sem medida de velocidade)
     uint64_t maxChunk = 8u << 20;
     uint64_t tailWin = 12u << 20;    // perto do fim (indice do MP4): pedido direto ate o fim, guardado a parte
-    uint64_t nearGap = 8u << 20;     // leitura um pouco a frente da janela: espera o worker em vez de pular
+    uint64_t nearGap = 1536u << 10;  // leitura um pouco a frente da janela (<= 1,5 MB): espera o worker. Mais longe = PULA na hora. (Era 8 MB: a retomada do filme no minuto 0:45, ~11 MB a frente, esperava o download sequencial passar por tudo, ~17 s)
     int waitMs = 60000;              // espera maxima por dado
     int maxFails = 3;                // falhas seguidas do worker antes de desistir
 };
