@@ -192,6 +192,21 @@ static Kind classify(const Entry &e) {
 }
 
 // "FILMES | Acao", "Series - Netflix", "CANAIS: Esportes" -> "Acao", "Netflix", "Esportes" (so tira prefixos que dizem o tipo).
+bool isAdultCategory(const std::string &name) {
+    const std::string f = fold(name);
+    if (f.empty()) return false;
+    static const char *sub[] = {"adult", "xxx", "porn", "erotic", "hentai", "playboy", "onlyfans", "brazzers", "nsfw", "+18", "18+", "sexo", "sexy", "sexual", "putaria", "camgirl", "redtube", "xvideos"};
+    for (const char *s : sub) if (has(f, s)) return true;
+    static const char *words[] = {"sex", "18", "18anos", "hot18"};            // so como palavra inteira ("Filmes 18", "Sex"): nao pega "Sexta", "2018"
+    std::string tok;
+    for (size_t i = 0; i <= f.size(); i++) {
+        const unsigned char c = i < f.size() ? (unsigned char)f[i] : ' ';
+        if (std::isalnum(c)) { tok += (char)c; continue; }
+        if (!tok.empty()) { for (const char *w : words) if (tok == w) return true; tok.clear(); }
+    }
+    return false;
+}
+
 std::string cleanCategory(const std::string &group) {
     std::string g = trim(group);
     static const char *types[] = {"filmes", "filme", "series", "serie", "canais", "canal", "movies", "movie", "vod", "live", "tv", "novelas", "animes", "ao vivo"};
@@ -326,6 +341,7 @@ void PlaylistBuilder::line(std::string &raw) {
         if (e.name.empty()) e.name = attr(extinf_, "tvg-name");
     }
     if (e.name.empty()) e.name = e.url;
+    if (isAdultCategory(e.group)) { extinf_.clear(); return; }          // categoria adulta: nao entra (filmes, series e canais)
     {   // orcamento de memoria: struct + 3 alocacoes de texto + indices
         size_t est = sizeof(Entry) + 3 * 32 + e.name.size() + e.url.size() + e.logo.size() + 16;
         if (memBytes_ + est > maxBytes()) { full_ = true; p_.truncated = true; extinf_.clear(); return; }

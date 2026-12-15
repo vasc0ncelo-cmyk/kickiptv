@@ -60,6 +60,7 @@ inline int xtreamConnect(const XtGet &get, const std::string &url, XtreamAcct &a
         jsonForEach(cb, [&](const Json &c) {
             std::string id = c.str("category_id");
             if (id.empty()) return;
+            if (isAdultCategory(c.str("category_name"))) return;          // categoria adulta: nao aparece (nem baixa os itens)
             Category cat; cat.id = id; cat.lazy = true; cat.loaded = false;
             cat.name = cleanCategory(c.str("category_name", "Categoria " + id));
             dst[i]->push_back(std::move(cat));

@@ -82,6 +82,9 @@ private:
 // Nome de categoria para mostrar: tira o prefixo do tipo ("FILMES | Acao" -> "Acao"); vazio vira "Sem categoria".
 std::string cleanCategory(const std::string &group);
 
+// true se o NOME da categoria/grupo e de conteudo adulto (XXX, +18, Adulto, Porn, Erotico, Hentai...). Essas categorias nao entram no app.
+bool isAdultCategory(const std::string &name);
+
 // Versoes "tudo de uma vez" (testes e compatibilidade).
 std::vector<Entry> parseM3U(const std::string &text);
 Playlist buildPlaylist(const std::string &text);
