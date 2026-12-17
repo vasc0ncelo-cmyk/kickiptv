@@ -272,19 +272,32 @@ jobs:
           make TITLE="Kick IPTV" && mv build/*.pkg out/Kick-IPTV.pkg || { echo "ERRO: build sem mpv falhou"; exit 1; }
           make clean
           # 2) PKG com mpv (id diferente: KICK00002). Sem fallback silencioso: o log completo vai para a Release
+          MPV_OK=0
           if [ "${HAVE_PACBREW:-0}" = "1" ] && [ -n "${PACBREW:-}" ]; then
             make TITLE="Kick" TITLE_ID=KICK00002 CONTENT_ID=IV0000-KICK00002_00-KICKIPTV00000000 USE_LIBMPV=1 PACBREW="$PACBREW" 2>&1 | tee mpv-build-log.txt
+            MAKE_RC=${PIPESTATUS[0]}
             nm -n build/app.elf > mpv-symbols.txt 2>/dev/null || llvm-nm -n build/app.elf > mpv-symbols.txt 2>/dev/null || true   # para resolver os enderecos do kickiptv_crash.log
-            if ls build/*.pkg >/dev/null 2>&1; then rm -f out/Kick-IPTV.pkg; mv build/*.pkg out/Kick-IPTV.pkg; echo "OK mpv (publicado como Kick-IPTV.pkg; o PKG antigo sem mpv NAO e publicado)"; else echo "mpv: LINK/BUILD FALHOU (veja mpv-build-log.txt)"; grep -n -E "error|undefined|cannot find|unable" mpv-build-log.txt | head -40; fi
+            if [ "$MAKE_RC" = "0" ] && ls build/*.pkg >/dev/null 2>&1; then MPV_OK=1; rm -f out/Kick-IPTV.pkg; mv build/*.pkg out/Kick-IPTV.pkg; echo "OK mpv (publicado como Kick-IPTV.pkg; o PKG antigo sem mpv NAO e publicado)"; else echo "mpv: LINK/BUILD FALHOU (veja mpv-build-log.txt)"; grep -n -E "error|undefined|cannot find|unable" mpv-build-log.txt | head -40; fi
           else
             echo "pacbrew indisponivel: sem build mpv" | tee mpv-build-log.txt
           fi
           [ -f out/Kick-IPTV.pkg ] && cp out/Kick-IPTV.pkg build/Kick-IPTV.pkg   # so existe se o build com mpv falhou (reserva)
           ls -l out
+          # SEM falha silenciosa: antes, se o libmpv nao compilava/linkava (ou as libs nao baixavam), o job ficava VERDE e publicava o PKG sem
+          # libmpv (~6 MB no lugar de ~32 MB). Agora o job fica VERMELHO e o log do mpv vai junto no artefato. (ALLOW_NO_MPV=1 libera, se quiser.)
+          if [ "$MPV_OK" != "1" ] && [ "${ALLOW_NO_MPV:-0}" != "1" ]; then
+            echo "::error::O BUILD COM libmpv FALHOU. O PKG sem libmpv (~6 MB) NAO e publicado. Baixe o artefato kickiptv-pkg e leia mpv-build-log.txt (primeiras linhas com error/undefined)."
+            [ -f mpv-build-log.txt ] && grep -n -E "error|undefined|cannot find|unable|PACBREW|pacbrew" mpv-build-log.txt | head -40
+            rm -rf out/Kick-IPTV.pkg
+            exit 1
+          fi
       - name: Conferir o PKG
         run: |
           ls -l out/*.pkg
           sha256sum out/*.pkg
+          SZ=$(stat -c %s out/Kick-IPTV.pkg)
+          echo "tamanho do PKG: $((SZ/1048576)) MB"
+          if [ "$SZ" -lt 15000000 ] && [ "${ALLOW_NO_MPV:-0}" != "1" ]; then echo "::error::PKG com so $((SZ/1048576)) MB: o libmpv nao entrou (o normal e ~30 MB)"; exit 1; fi
       - name: Publicar PKG numa Release (baixa o .pkg direto, sem zip)
         continue-on-error: true
         uses: softprops/action-gh-release@v2
@@ -304,3 +317,5 @@ jobs:
           path: |
             build/*.pkg
             build/eboot.bin
+            mpv-build-log.txt
+            mpv-symbols.txt
