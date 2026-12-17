@@ -4,6 +4,8 @@
 #include <cassert>
 #include <iostream>
 #include <map>
+#include <thread>
+#include <chrono>
 
 struct Fake : Platform {
     std::string played, asked;
@@ -50,6 +52,31 @@ struct Rec : Renderer {
 };
 
 int main() {
+    {   // tela de login: usuario salvo, senha so na memoria, Entrar verifica
+        Fake f; App a(f); UI ui(a);
+        assert(!ui.loginUnlocked());
+        ui.handle(Input::Confirm); assert(ui.textKind == 4 && ui.screen == Screen::Login);
+        ui.onText("joao");
+        assert(f.store["applogin"] == "joao" && !a.loginG.isOpen() && !a.loginG.isChecking() && ui.loginFocus == 1);
+        ui.handle(Input::Confirm); assert(ui.textKind == 5);
+        ui.onText("segredo");
+        assert(ui.loginPass == "segredo" && ui.loginFocus == 3);
+        for (auto &kv : f.store) assert(kv.second.find("segredo") == std::string::npos);      // a senha nunca vai para o disco
+        ui.handle(Input::Up); assert(ui.loginFocus == 1);
+        ui.handle(Input::Right); assert(ui.loginFocus == 2);
+        ui.handle(Input::Confirm); assert(ui.loginShow);                                       // olho
+        ui.handle(Input::Extra); assert(!ui.loginShow);
+        ui.handle(Input::Down); assert(ui.loginFocus == 3);
+        ui.handle(Input::Confirm);
+        for (int i = 0; i < 300 && (a.loginG.isChecking() || !a.loginG.isOpen()); i++) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        assert(a.loginG.isOpen());
+        Fake f2; App a2(f2); UI u2(a2);
+        a2.loginG.setLogin("joao");
+        u2.loginFocus = 3; u2.handle(Input::Confirm);                                          // sem senha: nao verifica
+        assert(!a2.loginG.isChecking() && u2.loginFocus == 1 && a2.lastStatus == "Digite a senha");
+        Rec rr; u2.screen = Screen::Login; u2.render(rr);
+    }
+
     auto unlockLogin = [](App &a) { a.loginG.setLogin("teste"); a.loginG.liberado.store(true); };
     Fake f; App a(f); unlockLogin(a); UI ui(a);
     unlockLogin(a);
