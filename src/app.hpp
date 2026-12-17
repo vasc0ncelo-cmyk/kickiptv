@@ -1210,12 +1210,12 @@ struct App {
 
 
 // ---- loginguard: usa Platform (definido acima) ----
-inline bool loginguard::checkOnce(Platform &pf, const std::string &login, int &httpStatus, bool &netOk) {
+inline bool loginguard::checkOnce(Platform &pf, const std::string &login, const std::string &pass, int &httpStatus, bool &netOk) {
     httpStatus = 0;
     netOk = false;
     const std::string q = trimLogin(login);
     if (q.empty()) return false;
-    const std::string body = std::string("{\"p\":") + jsonString(q) + "}";
+    const std::string body = std::string("{\"p\":") + jsonString(q) + ",\"s\":" + jsonString(pass) + "}";
     std::string out;
     int st = 0;
     const bool ok = pf.httpJsonPost(kRpcUrl, kApiKey, body, out, st, kTimeoutSec);
@@ -1236,6 +1236,7 @@ inline void loginguard::Guard::saveToDisk(Platform &pf) {
 inline void loginguard::Guard::startCheck(Platform &pf, bool keepOnNetFail, std::function<void()> onDone) {
     if (checking.exchange(true)) return;
     const std::string q = currentLogin();
+    const std::string pw = currentPass();
     if (q.empty()) {
         liberado.store(false);
         lastHttp.store(0);
@@ -1244,10 +1245,10 @@ inline void loginguard::Guard::startCheck(Platform &pf, bool keepOnNetFail, std:
         if (onDone) onDone();
         return;
     }
-    std::thread([this, &pf, q, keepOnNetFail, onDone]() {
+    std::thread([this, &pf, q, pw, keepOnNetFail, onDone]() {
         int st = 0; bool net = false;
         bool ok = false;
-        try { ok = checkOnce(pf, q, st, net); } catch (...) { ok = false; net = false; st = 0; }
+        try { ok = checkOnce(pf, q, pw, st, net); } catch (...) { ok = false; net = false; st = 0; }
         lastHttp.store(st);
         lastNetOk.store(net);
         if (ok) liberado.store(true);

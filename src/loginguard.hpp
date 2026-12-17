@@ -65,7 +65,7 @@ inline bool bodyIsTrue(std::string body) {
     return false;
 }
 
-bool checkOnce(Platform &pf, const std::string &login, int &httpStatus, bool &netOk);
+bool checkOnce(Platform &pf, const std::string &login, const std::string &pass, int &httpStatus, bool &netOk);
 
 struct Guard {
     std::atomic<bool> liberado{false};
@@ -76,6 +76,7 @@ struct Guard {
     std::atomic<int64_t> lastCheckMs{0};
     std::mutex mu;
     std::string login;
+    std::string pass;   // senha: SO na memoria (nunca vai para o disco)
 
     std::string currentLogin() {
         std::lock_guard<std::mutex> lk(mu);
@@ -85,6 +86,15 @@ struct Guard {
         std::lock_guard<std::mutex> lk(mu);
         login = trimLogin(s);
         hasLogin.store(!login.empty());
+    }
+
+    std::string currentPass() {
+        std::lock_guard<std::mutex> lk(mu);
+        return pass;
+    }
+    void setPass(const std::string &s) {
+        std::lock_guard<std::mutex> lk(mu);
+        pass = s.size() > 64 ? s.substr(0, 64) : s;
     }
 
     void loadFromDisk(Platform &pf);

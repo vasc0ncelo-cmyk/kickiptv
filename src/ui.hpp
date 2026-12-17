@@ -1706,6 +1706,7 @@ public:
     void submitLoginForm() {
         if (app.loginG.currentLogin().empty()) { app.say("Digite o usuario"); loginFocus = 0; return; }
         if (loginPass.empty()) { app.say("Digite a senha"); loginFocus = 1; return; }
+        app.loginG.setPass(loginPass);                                   // so na memoria; vai no POST (campo "s")
         submitAppLogin(app.loginG.currentLogin());
     }
     bool loginUnlocked() const { return app.loginG.isOpen(); }
