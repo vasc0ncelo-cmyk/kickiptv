@@ -9,6 +9,7 @@
 #include "urlutil.hpp"
 #include "xtload.hpp"
 #include "xtmeta.hpp"
+#include "loginguard.hpp"
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -90,6 +91,10 @@ struct Platform {
     // API oficial da Kick (POST do token + GET com "Authorization: Bearer"). Padrao: sem suporte.
     virtual bool httpApi(const char * /*method*/, const std::string & /*url*/, const std::string & /*authHeader*/, const std::string & /*body*/,
                          std::string & /*out*/, int & /*status*/) { return false; }
+    // POST JSON generico (login RPC, etc.): Content-Type application/json + apikey + Authorization Bearer <apikey>.
+    // timeoutSec <= 0 usa o padrao da plataforma. true = conseguiu falar com o servidor (status preenchido).
+    virtual bool httpJsonPost(const std::string & /*url*/, const std::string & /*apikey*/, const std::string & /*jsonBody*/,
+                              std::string & /*out*/, int & /*status*/, int /*timeoutSec*/ = 0) { return false; }
     virtual std::string lastBodyHead() { return ""; }                                // primeiros bytes da ultima lista baixada (para mostrar o que o provedor respondeu)
     virtual void releaseIdleConnections() {}                                        // fecha conexoes ociosas do painel (o painel limita conexoes por usuario: o video espera atras delas)
     virtual int lastHttpStatus() { return 0; }                                       // status HTTP da ultima consulta (0 = sem resposta)
@@ -116,6 +121,8 @@ struct XtState { bool active = false; XtreamAcct acct; };
 
 struct App {
     Platform &pf;
+
+    loginguard::Guard loginG;   // login proprio do app (nunca grava liberado em disco)
     Playlist list;
     std::string lastStatus = "Pronto";
     XtState xt;
@@ -1200,3 +1207,58 @@ struct App {
         pf.play(hls, "@" + slug);
     }
 };
+
+
+// ---- loginguard: usa Platform (definido acima) ----
+inline bool loginguard::checkOnce(Platform &pf, const std::string &login, int &httpStatus, bool &netOk) {
+    httpStatus = 0;
+    netOk = false;
+    const std::string q = trimLogin(login);
+    if (q.empty()) return false;
+    const std::string body = std::string("{\"p\":") + jsonString(q) + "}";
+    std::string out;
+    int st = 0;
+    const bool ok = pf.httpJsonPost(kRpcUrl, kApiKey, body, out, st, kTimeoutSec);
+    httpStatus = st;
+    netOk = ok;
+    if (!ok || st != 200) return false;
+    return bodyIsTrue(out);
+}
+
+inline void loginguard::Guard::loadFromDisk(Platform &pf) {
+    setLogin(pf.loadSetting("applogin"));
+}
+
+inline void loginguard::Guard::saveToDisk(Platform &pf) {
+    pf.saveSetting("applogin", currentLogin());
+}
+
+inline void loginguard::Guard::startCheck(Platform &pf, bool keepOnNetFail, std::function<void()> onDone) {
+    if (checking.exchange(true)) return;
+    const std::string q = currentLogin();
+    if (q.empty()) {
+        liberado.store(false);
+        lastHttp.store(0);
+        lastNetOk.store(false);
+        checking.store(false);
+        if (onDone) onDone();
+        return;
+    }
+    std::thread([this, &pf, q, keepOnNetFail, onDone]() {
+        int st = 0; bool net = false;
+        bool ok = false;
+        try { ok = checkOnce(pf, q, st, net); } catch (...) { ok = false; net = false; st = 0; }
+        lastHttp.store(st);
+        lastNetOk.store(net);
+        if (ok) liberado.store(true);
+        else if (!(keepOnNetFail && !net && liberado.load())) liberado.store(false);
+        using clock = std::chrono::steady_clock;
+        lastCheckMs.store(std::chrono::duration_cast<std::chrono::milliseconds>(
+                              clock::now().time_since_epoch()).count());
+        char line[96];
+        snprintf(line, sizeof line, "login-check http=%d liberado=%d", st, liberado.load() ? 1 : 0);
+        try { pf.diag(line); } catch (...) {}
+        checking.store(false);
+        if (onDone) { try { onDone(); } catch (...) {} }
+    }).detach();
+}

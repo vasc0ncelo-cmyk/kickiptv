@@ -36,7 +36,11 @@ struct Keyboard {
     }
     void open(const std::string &initial, bool url, int mode = 0) {
         text = initial; cx = cy = 0; shift = false; lock = false; symbols = false; isUrl = url || mode == 1;
-        if (mode == 2) {
+        if (mode == 3) {
+            maxLen = 40; title = "Login do app";
+            subtitle = "Digite seu login  |  X digita  |  R1 OK  |  O cancela";
+            isUrl = false;
+        } else if (mode == 2) {
             maxLen = 80; title = "Buscar";
             subtitle = "X digita  |  #+ = simbolos  |  △ espaco  |  R1 OK";
         } else if (isUrl) {

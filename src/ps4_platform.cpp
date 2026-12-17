@@ -1059,6 +1059,53 @@ struct Ps4Platform : Platform {
         char b[64]; snprintf(b, sizeof b, "kick-api-%s-%d", method, ok ? status : 0); trace(b);
         return ok;
     }
+
+    bool httpJsonPost(const std::string &url, const std::string &apikey, const std::string &jsonBody,
+                      std::string &out, int &status, int timeoutSec) override {
+        // POST JSON com apikey + Authorization Bearer (Supabase RPC). Timeout curto (login: 6s).
+        bgYield(); FgScope fgs_;
+        std::lock_guard<std::recursive_mutex> httpLk(g_net.httpMx);
+        status = 0; out.clear();
+        if (!g_net.init()) return false;
+        int tmpl = sceHttpCreateTemplate(g_net.httpCtx, "KickIPTV/1.0 (PlayStation 4)", 1, 1);
+        if (tmpl < 0) return false;
+        sceHttpsDisableOption(tmpl, 0x1F);
+        sceHttpSetAutoRedirect(tmpl, 1);
+        const unsigned T = (unsigned)((timeoutSec > 0 ? timeoutSec : 6) * 1000 * 1000);
+        sceHttpSetResolveTimeOut(tmpl, T); sceHttpSetConnectTimeOut(tmpl, T);
+        sceHttpSetSendTimeOut(tmpl, T); sceHttpSetRecvTimeOut(tmpl, T);
+        int conn = sceHttpCreateConnectionWithURL(tmpl, url.c_str(), 1);
+        bool ok = false;
+        if (conn >= 0) {
+            int req = sceHttpCreateRequestWithURL(conn, 1 /*POST*/, url.c_str(), (unsigned long long)jsonBody.size());
+            if (req >= 0) {
+                sceHttpAddRequestHeader(req, "Accept", "application/json", 0);
+                sceHttpAddRequestHeader(req, "Content-Type", "application/json", 0);
+                if (!apikey.empty()) {
+                    sceHttpAddRequestHeader(req, "apikey", apikey.c_str(), 0);
+                    const std::string bearer = std::string("Bearer ") + apikey;
+                    sceHttpAddRequestHeader(req, "Authorization", bearer.c_str(), 0);
+                }
+                int rc = sceHttpSendRequest(req, jsonBody.data(), jsonBody.size());
+                if (rc >= 0) {
+                    sceHttpGetStatusCode(req, &status);
+                    std::vector<char> buf(16 * 1024);
+                    for (;;) {
+                        int n = sceHttpReadData(req, buf.data(), buf.size());
+                        if (n <= 0) break;
+                        out.append(buf.data(), n);
+                        if (out.size() > 256 * 1024) break;
+                    }
+                    ok = true;
+                }
+                sceHttpDeleteRequest(req);
+            }
+            sceHttpDeleteConnection(conn);
+        }
+        sceHttpDeleteTemplate(tmpl);
+        lastStatus_.store(status);
+        return ok;
+    }
     // Kick: o Cloudflare da Kick recusa (403) clientes cujo "User-Agent" nao combina com o jeito de conectar. O PS4 conecta como o
     // navegador do proprio PS4, entao primeiro tentamos com o User-Agent dele (e Referer da Kick); depois com o do Chrome.
     bool httpGetKick(const std::string &url, std::string &body) override {
@@ -4525,6 +4572,14 @@ int main() {
 
     // (lista padrao NAO e mais fixa: ela entra na lista de escolha da tela Fontes; da para digitar, trocar e remover listas)
     ui.loadSaved();                           // ultimo streamer e lista M3U guardados
+    app.loginG.loadFromDisk(pf);
+    if (app.loginG.hasSavedLogin()) {
+        app.say("Verificando login...");
+        app.loginG.startCheck(pf, false, {});
+    } else {
+        ui.screen = Screen::Login;
+        app.say("Informe o login do app");
+    }
     if (!g_prevStage.empty()) app.say("Aviso: da ultima vez o app parou no passo: " + g_prevStage);
 #ifdef __OPTIMIZE__
     if (g_prevStage.empty()) app.say("Build " __DATE__ " " __TIME__ " (otimizado)");
@@ -5563,6 +5618,17 @@ int main() {
         }
         lap("direcional");
         if (mode == Mode::Menu && g_prefetchPaused) { g_prefetchPaused = false; try { app.startPrefetch(); } catch (...) {} }   // voltou ao menu: segue carregando o que falta
+        // Login: trava UI se nao liberado; revalida a cada 10 min no menu (nao roda em Play = nao corta video).
+        if (mode == Mode::Menu) {
+            const bool wasOpen = app.loginG.isOpen();
+            ui.enforceLoginGate();
+            if (wasOpen != app.loginG.isOpen()) dirty = true;
+            if (app.loginG.hasSavedLogin() && app.loginG.dueForRecheck() && !app.loginG.isChecking()) {
+                // keepOnNetFail=true: queda de rede nao derruba quem ja estava liberado
+                app.loginG.startCheck(pf, true, {});
+            }
+            if (ui.screen == Screen::Login) dirty = true;   // status "Verificando..." / resultado
+        }
         if (mode == Mode::Menu) app.prefetchMaybeStart();
         if (mode == Mode::Menu && app.prefetchTick()) dirty = true;      // catalogo do painel chegando: a leitura pesada e feita na thread de rede; aqui so fatias de ~10 ms
         if (mode == Mode::Menu && ui.autoOpenTick()) dirty = true;      // painel Xtream: abre a categoria quando o cursor para nela
@@ -5640,7 +5706,7 @@ int main() {
 
         // Lista salva: carrega do arquivo guardado no console (nao baixa), mas so depois de o menu ja ter aparecido uns quadros.
         // Marca "bgload" antes: se o app cair aqui, a proxima abertura NAO repete (abre normal e avisa).
-        if (autoLoadList && mode == Mode::Menu && ++autoLoadFrames >= 20) {
+        if (autoLoadList && mode == Mode::Menu && ui.loginUnlocked() && ++autoLoadFrames >= 20) {
             autoLoadList = false;
             presentMenu();
             pf.saveSetting("bgload", "1");
@@ -5672,7 +5738,13 @@ int main() {
         }
         if (pf.kbdRequested) {                    // X em "Digitar @streamer": abre o teclado na tela
             pf.kbdRequested = false;
-            kbd.open(ui.textInitial(), ui.textKind == 2, ui.textKind == 3 ? 2 : (ui.textKind == 2 ? 1 : 0));
+            {
+                int km = 0;
+                if (ui.textKind == 4) km = 3;
+                else if (ui.textKind == 3) km = 2;
+                else if (ui.textKind == 2) km = 1;
+                kbd.open(ui.textInitial(), ui.textKind == 2, km);
+            }
             mode = Mode::Kbd; dirty = true;
             continue;
         }

@@ -28,7 +28,7 @@
 #endif
 
 enum class Input { Up, Down, Left, Right, PrevTab, NextTab, Confirm, Back, PageUp, PageDown, Extra, Fav };   // Fav = quadrado: favoritar (tela Kick)   // Extra = triangulo: buscar (lupa)
-enum class Screen { Home, Kick, List, Help, Detail, Donate, Source };
+enum class Screen { Home, Kick, List, Help, Detail, Donate, Source, Login };
 
 struct Renderer {
     virtual ~Renderer() {}
@@ -616,7 +616,7 @@ struct UI {
     int prevScreenDepth = 0, prevTabSig = 0;
     std::map<int, float> smv_;                          // valores que "deslizam" ate o alvo (foco, brilho, escala)
     bool smFrozen_ = false, smBusy_ = false;
-    static int screenDepth(Screen s) { return s == Screen::Home ? 0 : s == Screen::Detail ? 2 : 1; }
+    static int screenDepth(Screen s) { return (s == Screen::Home || s == Screen::Login) ? 0 : s == Screen::Detail ? 2 : 1; }
     bool tick(double t) {
         smBusy_ = false;
         animDt = lastTickT > 0 ? (float)(t - lastTickT) : 0.033f;
@@ -710,7 +710,7 @@ struct UI {
     std::string defaultUrl;   // lista padrao do app (defaultlist.hpp). Preenchida = a lista e fixa: nao da para adicionar outra, so atualizar
     bool reloadRequested = false;   // o botao ATUALIZAR foi apertado: a plataforma baixa a lista de novo (veja o laco principal)
     std::string timeText, dateText;   // relogio (a plataforma atualiza)
-    int textKind = 0;         // 0 nada, 1 = @streamer, 2 = endereco M3U, 3 = busca
+    int textKind = 0;         // 0 nada, 1 = @streamer, 2 = endereco M3U, 3 = busca, 4 = login do app
     std::string searchQ;
     std::vector<uint32_t> searchHits;
     // Pagina de detalhes (filme / serie)
@@ -1355,6 +1355,11 @@ struct UI {
     // texto confirmado no teclado
     void onText(const std::string &raw) {
         int kind = textKind; textKind = 0;
+        if (kind == 4) {
+            submitAppLogin(raw);
+            screen = Screen::Login;
+            return;
+        }
         if (kind == 2) {
             const bool adding = addingList; addingList = false;
             if (adding && raw.find_first_not_of(" \t\r\n") == std::string::npos) return;     // adicionar sem digitar nada: ignora
@@ -1400,6 +1405,7 @@ struct UI {
     std::string textInitial() const {
         if (textKind == 2) return std::string();                           // o endereco da lista nunca volta para a tela (so "Lista IPTV N")
         if (textKind == 3) return searchQ;
+        if (textKind == 4) return app.loginG.currentLogin();
         return kickLast;
     }
 
@@ -1462,6 +1468,14 @@ struct UI {
 
     void handle(Input in) { handleImpl(in); }
     void handleImpl(Input in) {
+        // Login proprio: sem liberacao so permite a tela de login (e o teclado).
+        if (!loginUnlocked()) {
+            screen = Screen::Login;
+            donateSplash = false;
+            if (in == Input::Confirm || in == Input::Extra) { requestAppLogin(); return; }
+            if (in == Input::Back) return;
+            return;
+        }
         if (donateSplash) { if (in == Input::Back || in == Input::Confirm) donateSplash = false; return; }      // aviso de doacao (popup): X ou O fecha; o resto espera
         if (in == Input::Fav) { if (screen == Screen::Kick) kickToggleFav(); else if (screen == Screen::Source) sourceRemove(); else if (screen == Screen::List) recentRemove(); return; }
         if (screen == Screen::Detail) { handleDetail(in); return; }
@@ -1547,6 +1561,7 @@ struct UI {
         }
         drawAmbient(r);                                     // particulas e brilho dos riscos de neon (atras do conteudo)
         if (dbg) dbg("ui-header-ok");
+        if (screen == Screen::Login) { renderLogin(r); if (dbg) dbg("ui-login-ok"); return; }
         if (screen == Screen::Home) renderHome(r);          // o Inicio anima a propria entrada, bloco por bloco
         else {
             const float age = (float)(animT - fadeAt), e = fxTrans() ? uiEaseOut(age / 0.34f) : 1.f;
@@ -1652,6 +1667,29 @@ private:
         if (cursor[t] >= scroll[t] + kRows) scroll[t] = cursor[t] - kRows + 1;
     }
     void requestM3U() { textKind = 2; app.pf.requestText("Endereço da lista M3U"); }
+    void requestAppLogin() {
+        textKind = 4;
+        app.pf.requestText("Login do app");
+    }
+    bool loginUnlocked() const { return app.loginG.isOpen(); }
+    void enforceLoginGate() {
+        if (loginUnlocked()) {
+            if (screen == Screen::Login) screen = Screen::Home;
+            return;
+        }
+        screen = Screen::Login;
+        donateSplash = false;
+    }
+    void submitAppLogin(const std::string &raw) {
+        app.loginG.setLogin(raw);
+        app.loginG.saveToDisk(app.pf);
+        if (!app.loginG.hasSavedLogin()) {
+            app.say("Digite um login valido");
+            return;
+        }
+        app.say("Verificando login...");
+        app.loginG.startCheck(app.pf, false, {});
+    }
     // Botao ATUALIZAR: baixa a lista de novo (painel Xtream: reconecta e atualiza as categorias).
     void requestReload() {
         if (m3uUrl.empty()) { app.say("Nenhuma lista configurada neste app"); return; }
@@ -2263,6 +2301,31 @@ private:
             uiText(r, x + 30, hy + 98, "2. Aperte □ em um canal para favoritar. O volta ao menu a qualquer momento.", SOFT, 22);
             uiText(r, x + 30, hy + 134, "3. As lives da Kick abrem direto aqui no PS4, sem navegador.", SOFT, 22);
         }
+    }
+
+    void renderLogin(Renderer &r) {
+        using namespace theme;
+        const int W = r.width(), H = r.height();
+        r.fillRect(0, 0, W, H, 0xFF0A0C10);
+        uiCenter(r, W / 2, H / 2 - 120, "Kick IPTV", GREEN, 42, true);
+        uiCenter(r, W / 2, H / 2 - 60, "Login do app", TEXT, 28, true);
+        const std::string q = app.loginG.currentLogin();
+        const bool chk = app.loginG.isChecking();
+        std::string status;
+        if (chk) status = "Verificando...";
+        else if (!q.empty() && !app.loginG.isOpen()) {
+            const int st = app.loginG.lastHttp.load();
+            if (!app.loginG.lastNetOk.load()) status = "Sem rede ou servidor offline";
+            else if (st == 200) status = "Login nao liberado";
+            else if (st > 0) status = "Erro HTTP " + std::to_string(st);
+            else status = "Nao foi possivel verificar";
+        } else if (q.empty()) status = "Informe seu login para continuar";
+        else status = "Liberado";
+        uiCenter(r, W / 2, H / 2 - 10, q.empty() ? "(nenhum login salvo)" : ("Login: " + q), SOFT, 22, false);
+        uiCenter(r, W / 2, H / 2 + 30, status, TEXT, 22, false);
+        uiCenter(r, W / 2, H / 2 + 100, "X  digitar / tentar de novo", GREEN, 20, false);
+        if (!app.lastStatus.empty())
+            uiCenter(r, W / 2, H - 80, app.lastStatus, SOFT, 18, false);
     }
 
     void renderFooter(Renderer &r) {
