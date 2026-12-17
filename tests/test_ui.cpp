@@ -32,6 +32,11 @@ struct Fake : Platform {
     }
     void play(const std::string &u, const std::string &) override { played = u; }
     void requestText(const std::string &p) override { asked = p; }
+    bool httpJsonPost(const std::string &, const std::string &, const std::string &,
+                      std::string &out, int &st, int) override {
+        st = 200; out = "true"; return true;
+    }
+
     std::string loadSetting(const std::string &k) override { return store[k]; }
     void saveSetting(const std::string &k, const std::string &v) override { store[k] = v; }
 };
@@ -45,7 +50,9 @@ struct Rec : Renderer {
 };
 
 int main() {
-    Fake f; App a(f); UI ui(a);
+    auto unlockLogin = [](App &a) { a.loginG.setLogin("teste"); a.loginG.liberado.store(true); };
+    Fake f; App a(f); unlockLogin(a); UI ui(a);
+    unlockLogin(a);
     // --- relogio: 11 Out 2026 23:47 (UTC-3) ---
     { std::string t, d; clockStrings(1791773220LL, t, d); assert(t == "23:47" && d == "11 Out 2026"); }
     // --- Home: abre direto nos atalhos, FILMES selecionado (o 1o atalho e APOIAR; a Kick abre pelo banner) ---
@@ -67,7 +74,7 @@ int main() {
     { Rec r; ui.render(r); }
     ui.handle(Input::Back); assert(ui.screen == Screen::Home);
     // reabrir o app: carrega a lista guardada
-    { Fake f2; f2.store = f.store; App a2(f2); UI u2(a2); u2.loadSaved(); u2.loadSaved(); assert(u2.hasSavedList()); }          // (loadSavedList agora so usa cache do painel Xtream e atualiza em segundo plano: sem thread solta no teste)
+    { Fake f2; f2.store = f.store; App a2(f2); unlockLogin(a2); UI u2(a2); u2.loadSaved(); u2.loadSaved(); assert(u2.hasSavedList()); }          // (loadSavedList agora so usa cache do painel Xtream e atualiza em segundo plano: sem thread solta no teste)
     // --- Canais ---
     ui.handle(Input::Up); ui.handle(Input::Right); ui.handle(Input::Right); ui.handle(Input::Right);   // CANAIS
     ui.handle(Input::Confirm); assert(ui.screen == Screen::List && ui.tab == Tab::Channels && !ui.inItems);
@@ -162,7 +169,7 @@ int main() {
     // --- Lista FIXA (padrao do app): sem "adicionar lista", so o botao ATUALIZAR ---
     {
         Fake fl; fl.store["m3u"] = "http://outra-lista.com/x.m3u";            // lista que uma versao antiga deixou guardada
-        App al(fl); UI ul(al);
+        App al(fl); unlockLogin(al); UI ul(al);
         ul.defaultUrl = "http://painel.com/lista.m3u?x=1";
         ul.loadSaved();
         assert(ul.listLocked() && ul.hasSavedList() && ul.m3uUrl == "http://painel.com/lista.m3u?x=1");     // vale a padrao, nao a guardada
@@ -176,14 +183,14 @@ int main() {
         assert(fl.lastUrl == "http://painel.com/lista.m3u?x=1" && al.list.channels.size() == 1 && al.list.movies.size() == 1);
         assert(fl.store["m3u"] == "http://painel.com/lista.m3u?x=1");
         // reabrir o app: continua na lista padrao
-        { Fake f2; f2.store = fl.store; f2.store["m3u"] = "http://outra-lista.com/y.m3u"; App a2(f2); UI u2(a2); u2.loadSaved(); u2.defaultUrl = ul.defaultUrl; u2.loadSaved(); assert(u2.m3uUrl == ul.defaultUrl); }
+        { Fake f2; f2.store = fl.store; f2.store["m3u"] = "http://outra-lista.com/y.m3u"; App a2(f2); unlockLogin(a2); UI u2(a2); u2.loadSaved(); u2.defaultUrl = ul.defaultUrl; u2.loadSaved(); assert(u2.m3uUrl == ul.defaultUrl); }
         // lista ainda nao carregou (sem rede): as telas avisam e mandam usar ATUALIZAR
-        { Fake f3; App a3(f3); UI u3(a3); u3.defaultUrl = "http://painel.com/x"; u3.loadSaved();
+        { Fake f3; App a3(f3); unlockLogin(a3); UI u3(a3); u3.defaultUrl = "http://painel.com/x"; u3.loadSaved();
           u3.screen = Screen::List; u3.tab = Tab::Movies; Rec r; u3.render(r);
           assert(r.has("A lista ainda não carregou")); }
         // sem nenhuma lista configurada: nao pede atualizacao
-        { Fake f4; App a4(f4); UI u4(a4); u4.defaultUrl = ""; u4.homeRow = 2; u4.handle(Input::Confirm); u4.handle(Input::Down); u4.handle(Input::Confirm); assert(!u4.reloadRequested && u4.textKind == 2 && u4.screen == Screen::Source); }   // (so builds de teste, sem lista padrao)
-        { Fake f5; App a5(f5); UI u5(a5); u5.defaultUrl = "x"; u5.m3uUrl.clear(); u5.homeRow = 2; u5.handle(Input::Confirm); u5.handle(Input::Down); u5.handle(Input::Confirm); assert(!u5.reloadRequested && a5.lastStatus.find("Nenhuma lista") == 0); }
+        { Fake f4; App a4(f4); unlockLogin(a4); UI u4(a4); u4.defaultUrl = ""; u4.homeRow = 2; u4.handle(Input::Confirm); u4.handle(Input::Down); u4.handle(Input::Confirm); assert(!u4.reloadRequested && u4.textKind == 2 && u4.screen == Screen::Source); }   // (so builds de teste, sem lista padrao)
+        { Fake f5; App a5(f5); unlockLogin(a5); UI u5(a5); u5.defaultUrl = "x"; u5.m3uUrl.clear(); u5.homeRow = 2; u5.handle(Input::Confirm); u5.handle(Input::Down); u5.handle(Input::Confirm); assert(!u5.reloadRequested && a5.lastStatus.find("Nenhuma lista") == 0); }
     }
     // --- a lista padrao do app existe e e um endereco http(s) ---
     { std::string u = defaultListUrl(); assert(u.compare(0, 7, "http://") == 0 || u.compare(0, 8, "https://") == 0); }
@@ -195,7 +202,7 @@ int main() {
       k.open("", false); assert(k.maxLen >= 40); }
     // --- itemCount/itemLabel (sem copiar a lista toda) == labels() em todas as abas e niveis ---
     {
-        Fake f3; App a3(f3); UI u3(a3); u3.setM3U("http://x/l.m3u");
+        Fake f3; App a3(f3); unlockLogin(a3); UI u3(a3); u3.setM3U("http://x/l.m3u");
         for (Tab t : {Tab::Kick, Tab::Channels, Tab::Movies, Tab::Series}) {
             u3.tab = t; u3.level = 0;
             auto v = u3.labels(); assert((int)v.size() == u3.itemCount());
@@ -218,7 +225,7 @@ int main() {
                 "#EXTINF:-1 group-title=\"SÉRIES | Disney\",Andor S01E01\nhttp://h/series/8.mp4\n"
                 "#EXTINF:-1 group-title=\"Todos\",Sem Url Pista\nhttp://h/movie/9.mp4\n";
             return true; } };
-        F5 f5; App a5(f5); UI u5(a5); u5.setM3U("http://x/l.m3u");
+        F5 f5; App a5(f5); unlockLogin(a5); UI u5(a5); u5.setM3U("http://x/l.m3u");
         u5.screen = Screen::List; u5.tab = Tab::Movies;
         assert(u5.catCount() == 4 && u5.catLabel(0) == "Todos");  // Todos + categorias A-Z
         assert(u5.catLabel(0) == "Todos" && u5.catSize(0) >= 2 && u5.itemCount() == (int)u5.catSize(0));
@@ -239,7 +246,7 @@ int main() {
     }
     // --- lista grande: navegar nao pode depender do tamanho da lista ---
     {
-        Fake f4; App a4(f4); UI u4(a4);
+        Fake f4; App a4(f4); unlockLogin(a4); UI u4(a4);
         { std::string m = "#EXTM3U\n"; for (int i = 0; i < 50000; i++) m += "#EXTINF:-1 group-title=\"Canais | Todos\",Canal " + std::to_string(i) + "\nhttp://h/live/" + std::to_string(i) + ".ts\n";
           a4.list = buildPlaylist(m); }
         u4.tab = Tab::Channels; u4.screen = Screen::List; u4.inItems = true;
@@ -257,7 +264,7 @@ int main() {
     }
     // --- capas: a tela pede as da pagina visivel primeiro e as proximas depois ---
     {
-        Fake fc; App ac(fc); UI uc(ac);
+        Fake fc; App ac(fc); unlockLogin(ac); UI uc(ac);
         std::string m = "#EXTM3U\n";
         for (int i = 0; i < 100; i++) m += "#EXTINF:-1 tvg-logo=\"http://img/" + std::to_string(i) + ".jpg\" group-title=\"FILMES | Todos\",Filme " + std::to_string(i) + "\nhttp://h/m/" + std::to_string(i) + ".mp4\n";
         ac.list = buildPlaylist(m);
@@ -277,7 +284,7 @@ int main() {
     }
     // --- lista enorme: o baixador de capas em segundo plano recebe so as primeiras (nao copia centenas de milhares de enderecos) ---
     {
-        Fake fb; App ab(fb); UI ub(ab);
+        Fake fb; App ab(fb); unlockLogin(ab); UI ub(ab);
         std::string m = "#EXTM3U\n";
         for (int i = 0; i < 30000; i++) m += "#EXTINF:-1 tvg-logo=\"http://img/m" + std::to_string(i) + ".jpg\" group-title=\"FILMES | Todos\",Filme " + std::to_string(i) + "\nhttp://h/m/" + std::to_string(i) + ".mp4\n";
         for (int i = 0; i < 30000; i++) m += "#EXTINF:-1 tvg-logo=\"http://img/c" + std::to_string(i) + ".jpg\" group-title=\"Abertos\",Canal " + std::to_string(i) + "\nhttp://h/live/" + std::to_string(i) + ".ts\n";
@@ -291,7 +298,7 @@ int main() {
     }
     // --- TRIANGULO: lupa — busca ---
     {
-        Fake fb2; App ab2(fb2); UI ub2(ab2);
+        Fake fb2; App ab2(fb2); unlockLogin(ab2); UI ub2(ab2);
         std::string m = "#EXTM3U\n";
         for (int i = 0; i < 10; i++) m += "#EXTINF:-1 tvg-logo=\"http://img/f" + std::to_string(i) + ".jpg\" group-title=\"FILMES\",Filme " + std::to_string(i) + "\nhttp://h/m/" + std::to_string(i) + ".mp4\n";
         m += "#EXTINF:-1 tvg-logo=\"http://img/fx.jpg\" group-title=\"FILMES\",Matrix Reloaded\nhttp://h/m/matrix.mp4\n";
@@ -310,7 +317,7 @@ int main() {
     }
     // --- busca a partir do Inicio (lupa), troca de aba e resultado que continua ao voltar de um detalhe ---
     {
-        Fake fb3; App ab3(fb3); UI ub3(ab3);
+        Fake fb3; App ab3(fb3); unlockLogin(ab3); UI ub3(ab3);
         std::string m = "#EXTM3U\n#EXTINF:-1 group-title=\"A\",Canal Dark TV\nhttp://h/live/1.ts\n"
                         "#EXTINF:-1 group-title=\"F\",Dark Filme\nhttp://h/movie/2.mp4\n"
                         "#EXTINF:-1 group-title=\"S\",Dark S01E01\nhttp://h/series/3.mp4\n"
@@ -332,14 +339,14 @@ int main() {
     }
     // --- animacao (sem sons) ---
     {
-        Fake f2; App a2(f2); UI u2(a2); u2.loadSaved();
+        Fake f2; App a2(f2); unlockLogin(a2); UI u2(a2); u2.loadSaved();
         assert(u2.tick(10.0) && u2.fadeAt == 10.0);
         u2.tick(10.1); assert(u2.fadeAt == 10.0);                    // mesma tela: nao reinicia
         u2.handle(Input::Right); u2.screen = Screen::List; u2.tick(11.0); assert(u2.fadeAt == 11.0);   // tela mudou: reinicia a transicao
         for (double t = 0; t < 3; t += 0.05) { u2.tick(t); float p = u2.pulse(); assert(p >= 0.55f && p <= 1.01f); }
         u2.screen = Screen::Help; assert(!u2.wantsFrames());          // tela de texto fica parada
         // valores suavizados chegam ao alvo
-        Fake f3; App a3(f3); UI u3(a3);
+        Fake f3; App a3(f3); unlockLogin(a3); UI u3(a3);
         u3.tick(1.0); assert(u3.sm(1, 0.f) == 0.f);
         for (double t = 1.03; t < 2.0; t += 0.033) { u3.tick(t); u3.sm(1, 1.f); }
         assert(u3.sm(1, 1.f) > 0.99f);
@@ -355,7 +362,7 @@ int main() {
     }
     // --- Apoiar o app: cartao ao lado de COMANDOS E AJUDA (linha de baixo); KICK TV e sempre o 1o atalho ---
     {
-        Fake fd; App ad(fd); UI ud(ad);
+        Fake fd; App ad(fd); unlockLogin(ad); UI ud(ad);
         ud.donateUrl = "";                                                        // sem link configurado: so COMANDOS E AJUDA
         { Rec r; ud.render(r); }
         ud.handle(Input::Left); assert(ud.homeCol == 0);
@@ -376,7 +383,7 @@ int main() {
     {
         Fake f2; f2.store["m3useed"] = "1"; f2.files["/data/kickiptv_listas/lista1.txt"] = "\n  srv.exemplo.com usuario senha \n";
         f2.files["/data/kickiptv_listas/lista2.m3u"] = "#EXTM3U\n";
-        App a2(f2); UI u2(a2); u2.loadSaved();
+        App a2(f2); unlockLogin(a2); UI u2(a2); u2.loadSaved();
         assert(u2.m3uLists.size() == 2);
         assert(u2.m3uLists[0] == "http://srv.exemplo.com/get.php?username=usuario&password=senha&type=m3u_plus&output=ts");
         assert(u2.m3uLists[1] == "file:///data/kickiptv_listas/lista2.m3u");
