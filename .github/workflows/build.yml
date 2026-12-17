@@ -223,6 +223,8 @@ jobs:
           ls -la sce_sys
       - name: PacBrew libs (libmpv/ffmpeg - mesmo do GMCA/Switchfin)
         continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           bash scripts/fetch_pacbrew.sh || echo "pacbrew download falhou; tentando espelho GMCA"
           # Fallback: pacotes do GMCA (ci-deps) se o Switchfin nao tiver libmpv
@@ -259,10 +261,17 @@ jobs:
           docker cp "$id":/opt/pacbrew/ps4/openorbis/usr/lib extra/lib || true
           docker cp "$id":/opt/pacbrew/ps4/openorbis/usr/include extra/include || true
           docker rm "$id"
+          # O container e antigo (ffmpeg 4.x): NUNCA deixar ffmpeg/dav1d/mpv dele entrarem (quebra o link do libmpv novo com "undefined symbol: av_channel_layout_*")
+          rm -f extra/lib/libav*.a extra/lib/libsw*.a extra/lib/libpostproc*.a extra/lib/libdav1d*.a extra/lib/libmpv*.a
+          rm -rf extra/include/libav* extra/include/libsw* extra/include/libpostproc extra/include/mpv extra/include/dav1d
           mkdir -p "$P/usr/lib" "$P/usr/include"
           cp -n extra/lib/*.a "$P/usr/lib/" || true
           cp -rn extra/include/. "$P/usr/include/" || true
           ls "$P/usr/lib" | grep -E "ass|fribidi|freetype|png|bz2|libz|samplerate" || echo "AVISO: libs extras nao encontradas"
+          # Confere que o ffmpeg e novo o bastante para o libmpv (se nao for, o build com mpv falharia so no link, minutos depois)
+          if ! (nm -g --defined-only "$P/usr/lib/libavcodec.a" 2>/dev/null | grep -q avcodec_get_supported_config); then
+            echo "::error::libavcodec.a do PacBrew e ANTIGO ou ausente (falta avcodec_get_supported_config): o libmpv nao vai linkar"; ls -l "$P/usr/lib" | grep -E "libav|libsw|libmpv|dav1d" || true
+          else echo "ffmpeg do PacBrew OK (avcodec_get_supported_config presente)"; fi
       - name: Compilar PKG (sem mpv = garantido; com mpv = teste, com log)
         shell: bash
         run: |
