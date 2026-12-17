@@ -9,6 +9,7 @@ struct Keyboard {
     int cx = 0, cy = 0, maxLen = 80;
     bool shift = false, lock = false, isUrl = false;
     bool symbols = false;
+    bool mask = false;          // senha: mostra bolinhas em vez do texto
 
     std::string keyAt(int x, int y) const {
         // Ultima linha: Aa | espaco x4 | #+= | . | < | OK
@@ -35,10 +36,14 @@ struct Keyboard {
         return s;
     }
     void open(const std::string &initial, bool url, int mode = 0) {
-        text = initial; cx = cy = 0; shift = false; lock = false; symbols = false; isUrl = url || mode == 1;
+        text = initial; cx = cy = 0; shift = false; lock = false; symbols = false; isUrl = url || mode == 1; mask = false;
         if (mode == 3) {
-            maxLen = 40; title = "Login do app";
-            subtitle = "Digite seu login  |  X digita  |  R1 OK  |  O cancela";
+            maxLen = 40; title = "Usu\xC3\xA1rio";
+            subtitle = "Digite seu usu\xC3\xA1rio  |  X digita  |  R1 OK  |  O cancela";
+            isUrl = false;
+        } else if (mode == 4) {
+            maxLen = 64; title = "Senha"; mask = true;
+            subtitle = "Digite sua senha  |  X digita  |  R1 OK  |  O cancela";
             isUrl = false;
         } else if (mode == 2) {
             maxLen = 80; title = "Buscar";
@@ -60,6 +65,7 @@ struct Keyboard {
         if (ny == 4 && nx >= 1 && nx <= 4) nx = 1;
         cx = nx; cy = ny;
     }
+    std::string maskText() const { return std::string(text.size(), '*'); }
     void backspace() { if (!text.empty()) text.pop_back(); }
     void toggleShift() {
         if (symbols) { symbols = false; return; }
@@ -110,7 +116,7 @@ struct Keyboard {
         }
         const int fx = 48, fy = 130, fw = W - 96, fh = 64;
         uiFrame(r, fx, fy, fw, fh, 14, 2, GREEN, CARD);
-        std::string show = text;
+        std::string show = mask ? maskText() : text;
         if (blink) show += "|";
         uiText(r, fx + 20, fy + 18, uiFit(r, show, 28, fw - 40), TEXT, 28);
 
@@ -151,7 +157,7 @@ struct Keyboard {
         using namespace theme;
         const int W = r.width();
         const int fx = 48, fy = 130;
-        int tw = r.textWidth(text, 28);
+        int tw = r.textWidth(mask ? maskText() : text, 28);
         r.fillRect(fx + 20 + tw + 2, fy + 16, 3, 32, GREEN);
     }
 };

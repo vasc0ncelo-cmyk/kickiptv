@@ -4573,13 +4573,10 @@ int main() {
     // (lista padrao NAO e mais fixa: ela entra na lista de escolha da tela Fontes; da para digitar, trocar e remover listas)
     ui.loadSaved();                           // ultimo streamer e lista M3U guardados
     app.loginG.loadFromDisk(pf);
-    if (app.loginG.hasSavedLogin()) {
-        app.say("Verificando login...");
-        app.loginG.startCheck(pf, false, {});
-    } else {
-        ui.screen = Screen::Login;
-        app.say("Informe o login do app");
-    }
+    // So o usuario fica salvo; a senha e pedida a cada abertura (nada e verificado ate apertar Entrar).
+    ui.screen = Screen::Login;
+    ui.loginFocus = app.loginG.hasSavedLogin() ? 1 : 0;
+    app.say(app.loginG.hasSavedLogin() ? "Digite sua senha" : "Informe usuario e senha");
     if (!g_prevStage.empty()) app.say("Aviso: da ultima vez o app parou no passo: " + g_prevStage);
 #ifdef __OPTIMIZE__
     if (g_prevStage.empty()) app.say("Build " __DATE__ " " __TIME__ " (otimizado)");
@@ -5623,7 +5620,7 @@ int main() {
             const bool wasOpen = app.loginG.isOpen();
             ui.enforceLoginGate();
             if (wasOpen != app.loginG.isOpen()) dirty = true;
-            if (app.loginG.hasSavedLogin() && app.loginG.dueForRecheck() && !app.loginG.isChecking()) {
+            if (app.loginG.isOpen() && app.loginG.hasSavedLogin() && app.loginG.dueForRecheck() && !app.loginG.isChecking()) {
                 // keepOnNetFail=true: queda de rede nao derruba quem ja estava liberado
                 app.loginG.startCheck(pf, true, {});
             }
@@ -5740,7 +5737,8 @@ int main() {
             pf.kbdRequested = false;
             {
                 int km = 0;
-                if (ui.textKind == 4) km = 3;
+                if (ui.textKind == 5) km = 4;
+                else if (ui.textKind == 4) km = 3;
                 else if (ui.textKind == 3) km = 2;
                 else if (ui.textKind == 2) km = 1;
                 kbd.open(ui.textInitial(), ui.textKind == 2, km);
@@ -5755,7 +5753,7 @@ int main() {
                 ui.textKind = 0; dirty = true; continue;
             }
             if (ui.textKind == 2) app.say(typed.empty() ? "Removendo a lista M3U..." : "Baixando a lista M3U...");
-            else if (ui.textKind < 5) app.say("Buscando @" + kickSlug(typed) + " na Kick...");
+            else if (ui.textKind == 1 || ui.textKind == 3) app.say("Buscando @" + kickSlug(typed) + " na Kick...");
             presentMenu();
             bool listLoad = ui.textKind == 2;
             if (listLoad) pf.saveSetting("bgload", typed.empty() ? "" : "1");     // download manual da lista tambem e protegido

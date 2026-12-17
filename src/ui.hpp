@@ -710,7 +710,10 @@ struct UI {
     std::string defaultUrl;   // lista padrao do app (defaultlist.hpp). Preenchida = a lista e fixa: nao da para adicionar outra, so atualizar
     bool reloadRequested = false;   // o botao ATUALIZAR foi apertado: a plataforma baixa a lista de novo (veja o laco principal)
     std::string timeText, dateText;   // relogio (a plataforma atualiza)
-    int textKind = 0;         // 0 nada, 1 = @streamer, 2 = endereco M3U, 3 = busca, 4 = login do app
+    int textKind = 0;         // 0 nada, 1 = @streamer, 2 = endereco M3U, 3 = busca, 4 = usuario do app, 5 = senha do app
+    std::string loginPass;    // senha digitada: SO na memoria (nunca vai para o disco; pedida a cada abertura do app)
+    bool loginShow = false;   // olho: mostra a senha em vez de bolinhas
+    int loginFocus = 0;       // 0 usuario, 1 senha, 2 olho, 3 botao Entrar
     std::string searchQ;
     std::vector<uint32_t> searchHits;
     // Pagina de detalhes (filme / serie)
@@ -1355,9 +1358,18 @@ struct UI {
     // texto confirmado no teclado
     void onText(const std::string &raw) {
         int kind = textKind; textKind = 0;
-        if (kind == 4) {
-            submitAppLogin(raw);
+        if (kind == 4) {                                   // usuario: so guarda (a verificacao vem no botao Entrar)
+            app.loginG.setLogin(raw);
+            app.loginG.saveToDisk(app.pf);
             screen = Screen::Login;
+            if (app.loginG.hasSavedLogin() && loginPass.empty()) loginFocus = 1;
+            return;
+        }
+        if (kind == 5) {                                   // senha: so na memoria
+            loginPass = raw;
+            if (loginPass.size() > 64) loginPass.resize(64);
+            screen = Screen::Login;
+            if (!loginPass.empty()) loginFocus = 3;
             return;
         }
         if (kind == 2) {
@@ -1406,6 +1418,7 @@ struct UI {
         if (textKind == 2) return std::string();                           // o endereco da lista nunca volta para a tela (so "Lista IPTV N")
         if (textKind == 3) return searchQ;
         if (textKind == 4) return app.loginG.currentLogin();
+        if (textKind == 5) return std::string();                           // a senha nunca volta para a tela do teclado
         return kickLast;
     }
 
@@ -1472,8 +1485,21 @@ struct UI {
         if (!loginUnlocked()) {
             screen = Screen::Login;
             donateSplash = false;
-            if (in == Input::Confirm || in == Input::Extra) { requestAppLogin(); return; }
-            if (in == Input::Back) return;
+            if (app.loginG.isChecking()) return;
+            switch (in) {
+            case Input::Up:    loginFocus = loginFocus == 3 ? 1 : (loginFocus == 2 ? 0 : (loginFocus > 0 ? loginFocus - 1 : 0)); break;
+            case Input::Down:  loginFocus = loginFocus == 0 ? 1 : 3; break;
+            case Input::Right: if (loginFocus == 1) loginFocus = 2; break;
+            case Input::Left:  if (loginFocus == 2) loginFocus = 1; break;
+            case Input::Extra: loginShow = !loginShow; break;                   // triangulo: mostrar/ocultar a senha
+            case Input::Confirm:
+                if (loginFocus == 0) requestAppLogin();
+                else if (loginFocus == 1) requestAppPassword();
+                else if (loginFocus == 2) loginShow = !loginShow;
+                else submitLoginForm();
+                break;
+            default: break;
+            }
             return;
         }
         if (donateSplash) { if (in == Input::Back || in == Input::Confirm) donateSplash = false; return; }      // aviso de doacao (popup): X ou O fecha; o resto espera
@@ -1670,7 +1696,17 @@ public:
     void requestM3U() { textKind = 2; app.pf.requestText("Endereço da lista M3U"); }
     void requestAppLogin() {
         textKind = 4;
-        app.pf.requestText("Login do app");
+        app.pf.requestText("Usuario do app");
+    }
+    void requestAppPassword() {
+        textKind = 5;
+        app.pf.requestText("Senha do app");
+    }
+    // Botao Entrar: exige usuario e senha. (Por enquanto a verificacao no servidor usa so o usuario: status_login nao mudou.)
+    void submitLoginForm() {
+        if (app.loginG.currentLogin().empty()) { app.say("Digite o usuario"); loginFocus = 0; return; }
+        if (loginPass.empty()) { app.say("Digite a senha"); loginFocus = 1; return; }
+        submitAppLogin(app.loginG.currentLogin());
     }
     bool loginUnlocked() const { return app.loginG.isOpen(); }
     void enforceLoginGate() {
@@ -2305,29 +2341,179 @@ private:
         }
     }
 
+    // ---- Tela de login (layout de referencia 1672x941, escalado para a tela) ----
+    static void loginBlockLetter(Renderer &r, char ch, int x, int y, int c, unsigned col) {
+        static const char *K[7] = {"XX..XX", "XX.XX.", "XXXX..", "XXX...", "XXXX..", "XX.XX.", "XX..XX"};
+        static const char *I[7] = {"XXX", "XXX", "XXX", "XXX", "XXX", "XXX", "XXX"};
+        static const char *C[7] = {".XXXXX", "XXXXXX", "XX....", "XX....", "XX....", "XXXXXX", ".XXXXX"};
+        const char **g = ch == 'K' ? K : (ch == 'I' ? I : C);
+        for (int ry = 0; ry < 7; ry++)
+            for (int rx = 0; g[ry][rx]; rx++)
+                if (g[ry][rx] == 'X') r.fillRect(x + rx * c, y + ry * c, c, c, col);
+    }
+    // "KICK" em blocos; devolve a largura. c = lado do bloco.
+    static int loginBlockKick(Renderer &r, int x, int y, int c, unsigned col) {
+        int cx = x;
+        const char *w = "KICK";
+        for (int i = 0; i < 4; i++) {
+            loginBlockLetter(r, w[i], cx, y, c, col);
+            cx += ((w[i] == 'I') ? 3 : 6) * c + c;
+        }
+        return cx - c - x;
+    }
+    static void loginBand(Renderer &r, int W, int H, int x1, int y1, int x2, int y2, int thick, unsigned col) {
+        const int ya = y1 < y2 ? y1 : y2, yb = y1 < y2 ? y2 : y1;
+        for (int y = ya; y <= yb; y++) {
+            if (y < 0 || y >= H) continue;
+            const int x = x1 + (int)((long long)(y - y1) * (x2 - x1) / (y2 == y1 ? 1 : (y2 - y1)));
+            int xs = x - thick / 2, xe = x + thick / 2;
+            if (xs < 0) xs = 0;
+            if (xe > W) xe = W;
+            if (xe > xs) r.fillRect(xs, y, xe - xs, 1, col);
+        }
+    }
     void renderLogin(Renderer &r) {
         using namespace theme;
         const int W = r.width(), H = r.height();
-        r.fillRect(0, 0, W, H, 0xFF0A0C10);
-        uiCenter(r, W / 2, H / 2 - 120, "Kick IPTV", GREEN, 42, true);
-        uiCenter(r, W / 2, H / 2 - 60, "Login do app", TEXT, 28, true);
-        const std::string q = app.loginG.currentLogin();
+        const float s = std::min(W / 1672.f, H / 941.f);
+        const int ox = (int)((W - 1672 * s) / 2), oy = (int)((H - 941 * s) / 2);
+        auto X = [&](int v) { return ox + (int)(v * s + 0.5f); };
+        auto Y = [&](int v) { return oy + (int)(v * s + 0.5f); };
+        auto S = [&](int v) { return (int)(v * s + 0.5f); };
+        const unsigned BG = 0xFF030604, GRN = 0xFF4DF21D, GRN2 = 0xFF23A112, GRN3 = 0xFF0F4D0B, GHOST = 0xFF0A2A0A, FILL = 0xFF050A06, GREY = 0xFF9BA39B;
+        r.fillRect(0, 0, W, H, BG);
+        // "K" gigantes apagados e faixas diagonais verdes
+        for (int ry = 0; ry < 7; ry++) {
+            static const char *K[7] = {"XX..XX", "XX.XX.", "XXXX..", "XXX...", "XXXX..", "XX.XX.", "XX..XX"};
+            for (int rx = 0; rx < 6; rx++) if (K[ry][rx] == 'X') {
+                r.fillRect(X(33) + rx * S(41), Y(180) + ry * S(41), S(41), S(41), GHOST);
+                r.fillRect(X(1395) + rx * S(41), Y(555) + ry * S(41), S(41), S(41), GHOST);
+            }
+        }
+        loginBand(r, W, H, X(0), Y(125), X(135), Y(0), S(34), GRN);
+        loginBand(r, W, H, X(0), Y(200), X(215), Y(0), S(22), GRN2);
+        loginBand(r, W, H, X(0), Y(300), X(330), Y(0), S(12), GRN3);
+        loginBand(r, W, H, X(1672), Y(100), X(1545), Y(0), S(26), GRN2);
+        loginBand(r, W, H, X(1672), Y(190), X(1440), Y(0), S(10), GRN3);
+        loginBand(r, W, H, X(0), Y(720), X(330), Y(430), S(10), GRN3);
+        loginBand(r, W, H, X(0), Y(840), X(420), Y(480), S(26), GRN2);
+        loginBand(r, W, H, X(0), Y(900), X(260), Y(670), S(34), GRN);
+        loginBand(r, W, H, X(1672), Y(840), X(1560), Y(941), S(30), GRN);
+        loginBand(r, W, H, X(1672), Y(760), X(1470), Y(941), S(12), GRN2);
+
+        // logo: KICK (blocos verdes) + IPTV branco + triangulo de play
+        const int kw = loginBlockKick(r, X(392), Y(116), S(17), GRN);
+        (void)kw;
+        sansDraw(r, X(862), Y(242), "IPTV", 0xFFFFFFFF, (float)S(152), SansBold);
+        {
+            const int L = X(1252), T = Y(128), B = Y(236), R = X(1338), M = (T + B) / 2;
+            for (int y = T; y <= B; y++) { const int half = (B - T) / 2; const int d = y < M ? M - y : y - M; const int w = (R - L) * (half - d) / (half ? half : 1); if (w > 0) r.fillRect(L, y, w, 1, GRN); }
+            const int L2 = L + S(16), T2 = T + S(30), B2 = B - S(30), R2 = R - S(26), M2 = (T2 + B2) / 2;
+            for (int y = T2; y <= B2; y++) { const int half = (B2 - T2) / 2; const int d = y < M2 ? M2 - y : y - M2; const int w = (R2 - L2) * (half - d) / (half ? half : 1); if (w > 0) r.fillRect(L2, y, w, 1, BG); }
+        }
+        // frase com letras espacadas e tracos dos lados
+        {
+            const std::string t = "A S S I S T A   O   Q U E   V O C \xC3\x8A   M A I S   G O S T A";
+            const float fs = (float)S(24);
+            uiSansC(r, X(836), Y(294), t, 0xFFE6E6E6, fs, SansMedium);
+            r.fillRect(X(372), Y(294), S(102), std::max(2, S(3)), GRN2);
+            r.fillRect(X(1198), Y(294), S(102), std::max(2, S(3)), GRN2);
+        }
+        const int fx = X(391), fw = S(890), fh = S(105), rad = S(32);
+        const int f1y = Y(368), f2y = Y(500), by = Y(636), bh = S(102);
         const bool chk = app.loginG.isChecking();
-        std::string status;
-        if (chk) status = "Verificando...";
-        else if (!q.empty() && !app.loginG.isOpen()) {
-            const int st = app.loginG.lastHttp.load();
-            if (!app.loginG.lastNetOk.load()) status = "Sem rede ou servidor offline";
-            else if (st == 200) status = "Login nao liberado";
-            else if (st > 0) status = "Erro HTTP " + std::to_string(st);
-            else status = "Nao foi possivel verificar";
-        } else if (q.empty()) status = "Informe seu login para continuar";
-        else status = "Liberado";
-        uiCenter(r, W / 2, H / 2 - 10, q.empty() ? "(nenhum login salvo)" : ("Login: " + q), SOFT, 22, false);
-        uiCenter(r, W / 2, H / 2 + 30, status, TEXT, 22, false);
-        uiCenter(r, W / 2, H / 2 + 100, "X  digitar / tentar de novo", GREEN, 20, false);
-        if (!app.lastStatus.empty())
-            uiCenter(r, W / 2, H - 80, app.lastStatus, SOFT, 18, false);
+        auto field = [&](int y, bool foc) {
+            if (foc) uiGlow(r, fx, y, fw, fh, rad, GRN, S(14), 110, false);
+            uiFrame(r, fx, y, fw, fh, rad, foc ? std::max(3, S(4)) : std::max(2, S(2)), foc ? 0xFF8CFF6A : GRN2, FILL);
+        };
+        field(f1y, loginFocus == 0 && !chk);
+        field(f2y, (loginFocus == 1 || loginFocus == 2) && !chk);
+        // icones (usuario / cadeado / olho)
+        {
+            const int ix = X(433), iy = f1y + S(26);                       // usuario
+            r.roundRect(ix + S(10), iy, S(24), S(24), S(12), 0xFFFFFFFF);
+            r.roundRect(ix, iy + S(29), S(44), S(30), S(15), 0xFFFFFFFF);
+            r.fillRect(ix, iy + S(46), S(44), S(13), 0xFFFFFFFF);
+            const int lx = X(433), ly = f2y + S(22);                       // cadeado
+            uiFrame(r, lx + S(7), ly, S(30), S(34), S(15), std::max(3, S(5)), 0xFFFFFFFF, FILL);
+            r.roundRect(lx, ly + S(22), S(44), S(36), S(7), 0xFFFFFFFF);
+            r.roundRect(lx + S(19), ly + S(34), S(6), S(14), S(3), FILL);
+            const int ex = X(1196), ey = f2y + fh / 2 - S(14), ew = S(54), eh = S(30);   // olho
+            const unsigned ec = (loginFocus == 2 && !chk) ? GRN : 0xFFFFFFFF;
+            uiFrame(r, ex, ey, ew, eh, eh / 2, std::max(3, S(4)), ec, FILL);
+            r.roundRect(ex + ew / 2 - S(7), ey + eh / 2 - S(7), S(14), S(14), S(7), ec);
+            if (!loginShow) {                                               // cortado = senha oculta
+                for (int k = -S(22); k <= S(22); k++) { r.fillRect(ex + ew / 2 + k - S(2), ey + eh / 2 + k * 2 / 3 - S(2), S(5), S(5), BG); }
+                for (int k = -S(22); k <= S(22); k++) { r.fillRect(ex + ew / 2 + k, ey + eh / 2 + k * 2 / 3, S(3), S(3), ec); }
+            }
+        }
+        // textos dos campos
+        {
+            const float fs = (float)S(40);
+            const int tx = X(535);
+            const std::string u = app.loginG.currentLogin();
+            if (u.empty()) uiSansL(r, tx, f1y + fh / 2, "Usu\xC3\xA1rio", GREY, fs, SansRegular);
+            else uiSansL(r, tx, f1y + fh / 2, uiFit(r, u, (int)fs, S(640)), 0xFFFFFFFF, fs, SansMedium);
+            if (loginPass.empty()) uiSansL(r, tx, f2y + fh / 2, "Senha", GREY, fs, SansRegular);
+            else {
+                std::string shown;
+                if (loginShow) shown = loginPass;
+                else { const size_t n = std::min<size_t>(loginPass.size(), 24); for (size_t i = 0; i < n; i++) shown += "\xE2\x80\xA2"; }
+                uiSansL(r, tx, f2y + fh / 2, shown, 0xFFFFFFFF, fs, SansMedium);
+            }
+        }
+        // botao Entrar
+        {
+            const bool foc = loginFocus == 3 || chk;
+            if (foc) uiGlow(r, fx, by, fw, bh, S(36), GRN, S(18), 140, false);
+            r.roundRect(fx, by, fw, bh, S(36), foc ? 0xFFFFFFFF : 0xFF8CFF6A);
+            const int bw2 = std::max(2, S(3));
+            r.roundRect(fx + bw2, by + bw2, fw - 2 * bw2, bh - 2 * bw2, S(36) - bw2, 0xFF55F530);
+            r.gradient(fx + S(30), by + bw2, fw - S(60), bh / 2, 0xFF6BFF47, 0xFF55F530);
+            const std::string lab = chk ? "Verificando..." : "Entrar";
+            const float fs = (float)S(52);
+            const int tw = sansWidth(lab, fs, SansBold);
+            const int icw = chk ? 0 : S(86);
+            const int cx0 = fx + fw / 2 - (tw + icw) / 2;
+            if (!chk) {                                                      // icone: seta entrando no colchete
+                const int ax = cx0, ay = by + bh / 2;
+                const unsigned ik = 0xFF0A1A06;
+                r.fillRect(ax, ay - S(3), S(30), S(6), ik);                  // haste
+                for (int k = 0; k <= S(14); k++) { r.fillRect(ax + S(30) - k, ay - k, S(4), 1, ik); r.fillRect(ax + S(30) - k, ay + k, S(4), 1, ik); }
+                r.fillRect(ax + S(57), ay - S(26), S(5), S(52), ik);         // colchete "]"
+                r.fillRect(ax + S(38), ay - S(26), S(24), S(5), ik);
+                r.fillRect(ax + S(38), ay + S(21), S(24), S(5), ik);
+            }
+            uiSansL(r, cx0 + icw, by + bh / 2, lab, 0xFF0A1A06, fs, SansBold);
+        }
+        // rodape: KICK IPTV pequeno com tracos
+        {
+            const int cy = Y(817), c = std::max(2, S(4));
+            const float fs = (float)S(46);
+            const int iw = sansWidth("IPTV", fs, SansBold);
+            const int kk = (6 + 1 + 3 + 1 + 6 + 1 + 6) * c;
+            const int total = kk + S(14) + iw;
+            const int sx = X(836) - total / 2;
+            loginBlockKick(r, sx, cy - 7 * c / 2, c, GRN);
+            uiSansL(r, sx + kk + S(14), cy, "IPTV", 0xFFFFFFFF, fs, SansBold);
+            r.fillRect(X(450), cy, S(250), std::max(2, S(2)), GRN3);
+            r.fillRect(X(972), cy, S(250), std::max(2, S(2)), GRN3);
+        }
+        // estado (verificando / recusado / dica)
+        {
+            std::string st;
+            const std::string q = app.loginG.currentLogin();
+            if (chk) st = "Verificando...";
+            else if (!q.empty() && !app.loginG.isOpen() && app.loginG.lastCheckMs.load() != 0) {
+                const int hs = app.loginG.lastHttp.load();
+                if (!app.loginG.lastNetOk.load()) st = "Sem rede ou servidor offline";
+                else if (hs == 200) st = "Acesso nao liberado";
+                else if (hs > 0) st = "Erro HTTP " + std::to_string(hs);
+                else st = "Nao foi possivel verificar";
+            } else if (!app.lastStatus.empty() && app.lastStatus != "Pronto" && app.lastStatus.compare(0, 5, "Build") != 0) st = app.lastStatus;
+            else st = "X escolher   |   Triangulo: mostrar/ocultar senha";
+            uiSansC(r, W / 2, Y(900), st, st.compare(0, 6, "Acesso") == 0 || st.compare(0, 3, "Sem") == 0 || st.compare(0, 4, "Erro") == 0 ? 0xFFFF6B6B : 0xFFB9C0B9, (float)S(24), SansRegular);
+        }
     }
 
     void renderFooter(Renderer &r) {
