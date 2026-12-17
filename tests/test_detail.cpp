@@ -10,6 +10,7 @@ struct Fake : Platform {
     void requestText(const std::string &) override {}
 };
 int main() {
+    auto unlockLogin = [](App &a) { a.loginG.setLogin("teste"); a.loginG.liberado.store(true); };
     // --- nome -> titulo / ano / qualidade ---
     { std::string y, q;
       assert(detailCleanTitle("Stranger Things (2016) [HD]", &y, &q) == "Stranger Things" && y == "2016" && q == "HD");
@@ -33,7 +34,7 @@ int main() {
         m3u += "#EXTINF:-1 tvg-logo=\"http://x/l" + std::to_string(s * 10 + e) + ".jpg\" group-title=\"S\xC3\x89RIES | Drama\",Dark S0" + std::to_string(s) + "E0" + std::to_string(e) + " Ep" + std::to_string(e) + "\nhttp://h/series/" + std::to_string(s * 10 + e) + ".mp4\n";
     }
     m3u += "#EXTINF:-1 group-title=\"FILMES | A\xC3\xA7\xC3\xA3o\",Duro de Matar (1988) [HD]\nhttp://h/movie/1.mp4\n#EXTINF:-1 group-title=\"FILMES | A\xC3\xA7\xC3\xA3o\",Sem Link\n\n";
-    Fake f; App app(f); app.list = buildPlaylist(m3u); UI ui(app);
+    Fake f; App app(f); unlockLogin(app); app.list = buildPlaylist(m3u); UI ui(app);
     assert(app.list.seriesTree.size() == 1 && app.list.movies.size() >= 1);
     DetailMeta given; given.rating = "9.0";
     int lookups = 0; ui.metaLookup = [&](const std::string &t, bool series, DetailMeta &m) { lookups++; assert(t == "Dark" && series); m.rating = given.rating; return true; };
@@ -76,7 +77,7 @@ int main() {
     // --- capa do FILME: a pagina de detalhes tem que PEDIR o poster (antes so series pediam; filme ficava sem capa) ---
     {
         std::string m2 = "#EXTM3U\n#EXTINF:-1 tvg-logo=\"http://img/poster_filme.jpg\" group-title=\"FILMES | A\xC3\xA7\xC3\xA3o\",Matrix (1999)\nhttp://h/movie/9.mp4\n";
-        Fake f2; App app2(f2); app2.list = buildPlaylist(m2); UI ui2(app2);
+        Fake f2; App app2(f2); unlockLogin(app2); app2.list = buildPlaylist(m2); UI ui2(app2);
         std::vector<std::string> gotFront, gotBack; int calls = 0;
         ui2.coverBatch = [&](const std::vector<std::string> &fr, const std::vector<std::string> &bk) { calls++; gotFront = fr; gotBack = bk; };
         assert(app2.list.movies.size() == 1 && app2.list.movies[0].logo == "http://img/poster_filme.jpg");

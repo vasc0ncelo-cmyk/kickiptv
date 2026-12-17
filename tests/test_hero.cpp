@@ -37,6 +37,7 @@ struct HFake : Platform {
     void saveSetting(const std::string &k, const std::string &v) override { st[k] = v; }
 };
 int main() {
+    auto unlockLogin = [](App &a) { a.loginG.setLogin("teste"); a.loginG.liberado.store(true); };
     { Json j; jsonParse("{\"backdrop_path\":[\"http://i/b1.jpg\",\"http://i/b2.jpg\"]}", j); assert(xtBackdrop(j) == "http://i/b1.jpg"); }
     { Json j; jsonParse("{\"backdrop_path\":\"https://i/b.jpg\"}", j); assert(xtBackdrop(j) == "https://i/b.jpg"); }
     { Json j; jsonParse("{\"backdrop_path\":[\"\",\"nao-url\"]}", j); assert(xtBackdrop(j).empty()); }
@@ -49,7 +50,7 @@ int main() {
     assert(homeNorm("Missão: Impossível — Acerto") == "missaoimpossivelacerto" && homeNorm("AÇÃO 2") == "acao2");
     // banner: so filmes recentes e populares do TMDB que existem no catalogo; fixo enquanto carrega; troca ao voltar ao Inicio; passa sozinho a cada 2 s
     {
-        TmdbFake f; App app(f); app.heroInfoEnabled = true; app.tmdbKey = "k"; UI ui(app);
+        TmdbFake f; App app(f); unlockLogin(app); app.heroInfoEnabled = true; app.tmdbKey = "k"; UI ui(app);
         std::string m = "#EXTM3U\n";
         const char *nm[] = {"Filme Um (2026)", "Filme Dois (2026)", "Filme Tres (2026)", "Filme Quatro (2026)", "Filme Cinco (2026)", "Filme Seis (2026)", "Filme Sete [L] (2026)", "Duro de Matar (2013)", "Lixo Qualquer (2026)"};
         for (int i = 0; i < 9; i++) m += std::string("#EXTINF:-1 tvg-logo=\"http://img/p") + std::to_string(i) + ".jpg\" group-title=\"Filmes\"," + nm[i] + "\nhttp://h/movie/u/p/" + std::to_string(i) + ".mp4\n";

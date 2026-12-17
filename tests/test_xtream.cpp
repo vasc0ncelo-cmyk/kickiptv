@@ -52,9 +52,10 @@ struct XtFake : Platform {
 };
 
 int main() {
+    auto unlockLogin = [](App &a) { a.loginG.setLogin("teste"); a.loginG.liberado.store(true); };
     const std::string url = "http://180381.sbs/get.php?username=Dirce0273&password=Sar5438&type=m3u_plus&output=ts";
     // --- conexao: so categorias (nao baixa nenhuma lista M3U gigante nem nenhum item) ---
-    XtFake x; App a(x); UI ui(a);
+    XtFake x; App a(x); unlockLogin(a); UI ui(a);
     assert(a.loadM3U(url) && a.xt.active && a.list.xtream && !a.list.empty());
     assert(a.lastStatus == "Painel IPTV: 2 categorias de canais | 3 de filmes | 1 de series");
     assert(x.calls.size() == 4 && x.calls[0] == "http://180381.sbs/player_api.php?username=Dirce0273&password=Sar5438");
@@ -107,7 +108,7 @@ int main() {
     assert(ui.level == 0 && a.lastStatus.find("sem episodios") != std::string::npos);
 
     // --- memoria: passou de ~100 mil itens carregados -> libera as categorias antigas ao abrir outra ---
-    { XtFake y; y.bigItems = 105000; App b(y); UI u(b); assert(b.loadM3U(url));
+    { XtFake y; y.bigItems = 105000; App b(y); unlockLogin(b); UI u(b); assert(b.loadM3U(url));
       u.screen = Screen::List; u.tab = Tab::Movies; u.catCur[2] = 2; u.handle(Input::Confirm);          // "Enorme": 105 mil filmes
       assert(u.itemCount() == 105000 && b.list.movies.size() == 105000);
       u.handle(Input::Back); u.catCur[2] = 0; u.handle(Input::Confirm);                                  // abre outra categoria
@@ -116,7 +117,7 @@ int main() {
     }
 
     // --- abertura automatica: o cursor para na categoria e ela carrega sozinha, sem apertar X ---
-    { XtFake y; App b(y); UI u(b); assert(b.loadM3U(url));
+    { XtFake y; App b(y); unlockLogin(b); UI u(b); assert(b.loadM3U(url));
       u.screen = Screen::List; u.tab = Tab::Movies; u.inItems = false;
       u.handle(Input::Down);                                                    // cursor em "Drama" (nao carrega ainda)
       assert(y.count("get_vod_streams") == 0);
@@ -126,7 +127,7 @@ int main() {
       assert(!u.autoOpenTick() && y.count("get_vod_streams") == 1);          // so uma vez
       u.handle(Input::Confirm); assert(u.inItems && u.itemLabel(0) == "Titanic" && y.count("get_vod_streams") == 1); }
     // --- catalogo todo em segundo plano: entra no app e as categorias ja estao carregadas ---
-    { XtFake y; App b(y); b.prefetch = true; UI u(b); assert(b.loadM3U(url));
+    { XtFake y; App b(y); unlockLogin(b); b.prefetch = true; UI u(b); assert(b.loadM3U(url));
       int n = 0; while (b.prefetching() && n++ < 3000) { b.prefetchTick(); std::this_thread::sleep_for(std::chrono::milliseconds(2)); }
       while (b.prefetchTick()) {}
       assert(!b.prefetching() && b.list.movies.size() == 3 && b.list.channels.size() == 2 && b.list.seriesInfo.size() == 3);
@@ -134,23 +135,23 @@ int main() {
       u.screen = Screen::List; u.tab = Tab::Movies; u.handle(Input::Confirm);          // ja esta carregada: abre sem consultar o painel
       assert(u.inItems && u.itemLabel(0) == "Duro de Matar" && y.count("get_vod_streams&category_id=10") == 1); }
     // --- catalogo gigante: para no limite de memoria e o resto fica por categoria ---
-    { XtFake y; y.bigItems = 90000; App b(y); b.prefetch = true; assert(b.loadM3U(url));
+    { XtFake y; y.bigItems = 90000; App b(y); unlockLogin(b); b.prefetch = true; assert(b.loadM3U(url));
       int n = 0; while (b.prefetching() && n++ < 6000) { b.prefetchTick(); std::this_thread::sleep_for(std::chrono::milliseconds(2)); }
       assert(b.list.movies.size() >= 90000 && b.list.movies.size() < 90010 + 5 && !b.prefetching()); }
     // --- painel recusa o login: avisa, nao baixa a lista gigante ---
-    { XtFake y; y.authOk = false; App b(y); assert(!b.loadM3U(url) && b.lastStatus.find("recusou") != std::string::npos && !b.list.xtream && y.count("get.php") == 0); }
+    { XtFake y; y.authOk = false; App b(y); unlockLogin(b); assert(!b.loadM3U(url) && b.lastStatus.find("recusou") != std::string::npos && !b.list.xtream && y.count("get.php") == 0); }
     // --- painel Xtream que nao responde (rede/limite de conexoes): tenta de novo, NAO baixa a lista inteira, explica ---
     {
         struct Down : XtFake { int fails = 0, status = 0; bool httpGet(const std::string &u, std::string &b) override { if (fails > 0 && u.find("player_api.php") != std::string::npos) { fails--; calls.push_back(u); return false; } return XtFake::httpGet(u, b); } int lastHttpStatus() override { return status; } };
-        { Down y; y.fails = 100; App b(y); assert(!b.loadM3U(url) && b.lastStatus.find("Falha ao conectar no painel IPTV") != std::string::npos && !b.xt.active);
+        { Down y; y.fails = 100; App b(y); unlockLogin(b); assert(!b.loadM3U(url) && b.lastStatus.find("Falha ao conectar no painel IPTV") != std::string::npos && !b.xt.active);
           assert(y.count("get.php") == 0 && y.count("player_api") >= 3 && b.lastStatus.find("tente de novo") != std::string::npos); }     // 3 tentativas, nenhuma lista M3U
-        { Down y; y.fails = 1; App b(y); assert(b.loadM3U(url) && b.xt.active && y.count("get.php") == 0); }                              // 1 falha so: a 2a tentativa conecta
-        { Down y; y.fails = 100; y.status = 404; App b(y); assert(b.loadM3U(url) && !b.xt.active && b.list.channels.size() == 1); }     // 404: servidor sem API = lista M3U comum
-        { Down y; y.fails = 100; y.status = 503; App b(y); assert(!b.loadM3U(url) && b.lastStatus.find("HTTP 503") != std::string::npos && y.count("get.php") == 0); }
+        { Down y; y.fails = 1; App b(y); unlockLogin(b); assert(b.loadM3U(url) && b.xt.active && y.count("get.php") == 0); }                              // 1 falha so: a 2a tentativa conecta
+        { Down y; y.fails = 100; y.status = 404; App b(y); unlockLogin(b); assert(b.loadM3U(url) && !b.xt.active && b.list.channels.size() == 1); }     // 404: servidor sem API = lista M3U comum
+        { Down y; y.fails = 100; y.status = 503; App b(y); unlockLogin(b); assert(!b.loadM3U(url) && b.lastStatus.find("HTTP 503") != std::string::npos && y.count("get.php") == 0); }
     }
     // --- painel sem API / link M3U comum: usa a lista M3U ---
-    { XtFake y; y.api = false; App b(y); assert(b.loadM3U(url) && !b.xt.active && b.list.channels.size() == 1); }
-    { XtFake y; App b(y); assert(b.loadM3U("http://h/lista.m3u") && !b.xt.active && b.list.channels.size() == 1 && y.count("player_api") == 0); }
+    { XtFake y; y.api = false; App b(y); unlockLogin(b); assert(b.loadM3U(url) && !b.xt.active && b.list.channels.size() == 1); }
+    { XtFake y; App b(y); unlockLogin(b); assert(b.loadM3U("http://h/lista.m3u") && !b.xt.active && b.list.channels.size() == 1 && y.count("player_api") == 0); }
     // --- remover a lista tambem limpa o modo Xtream ---
     ui.setM3U(""); assert(!a.xt.active && a.list.empty());
 
@@ -162,7 +163,7 @@ int main() {
         while (!ld.take(r)) { assert(spins++ < 2000); std::this_thread::sleep_for(std::chrono::milliseconds(2)); }
         assert(r.code == 1 && r.list && r.list->xtream && r.list->movieCats.size() == 3 && r.acct.user == "Dirce0273");
         assert(!ld.take(r));                                                                             // so entrega uma vez
-        App b(y); b.useXtream(r.acct, std::move(*r.list)); assert(b.xt.active && b.ensureCategory(Tab::Movies, 1) && b.list.movies.size() == 1);
+        App b(y); unlockLogin(b); b.useXtream(r.acct, std::move(*r.list)); assert(b.xt.active && b.ensureCategory(Tab::Movies, 1) && b.list.movies.size() == 1);
         XtFake z; z.authOk = false; ld.start(url, [&](const std::string &u, std::string &b) { return z.httpGet(u, b); });
         while (!ld.take(r)) std::this_thread::sleep_for(std::chrono::milliseconds(2));
         assert(r.code == 2 && !r.msg.empty());
@@ -171,7 +172,7 @@ int main() {
         assert(r.code == 0);
     }
     // --- lista M3U comum com usuario/senha e links /movie/: sinopse tambem funciona (id vem da URL) ---
-    { XtFake y; y.api = false; App b(y); assert(b.loadM3U(url) && !b.xt.active);
+    { XtFake y; y.api = false; App b(y); unlockLogin(b); assert(b.loadM3U(url) && !b.xt.active);
       y.api = true;
       Entry e; e.url = "http://180381.sbs/movie/Dirce0273/Sar5438/7.mkv"; DetailMeta m;
       b.heroInfoEnabled = true; bool got = false;
