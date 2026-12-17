@@ -1666,6 +1666,7 @@ private:
         if (cursor[t] < scroll[t]) scroll[t] = cursor[t];
         if (cursor[t] >= scroll[t] + kRows) scroll[t] = cursor[t] - kRows + 1;
     }
+public:
     void requestM3U() { textKind = 2; app.pf.requestText("Endereço da lista M3U"); }
     void requestAppLogin() {
         textKind = 4;
@@ -1690,6 +1691,7 @@ private:
         app.say("Verificando login...");
         app.loginG.startCheck(app.pf, false, {});
     }
+private:
     // Botao ATUALIZAR: baixa a lista de novo (painel Xtream: reconecta e atualiza as categorias).
     void requestReload() {
         if (m3uUrl.empty()) { app.say("Nenhuma lista configurada neste app"); return; }
