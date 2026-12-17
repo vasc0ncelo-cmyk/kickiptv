@@ -34,9 +34,10 @@ struct Fake : Platform {
     }
     void play(const std::string &u, const std::string &) override { played = u; }
     void requestText(const std::string &p) override { asked = p; }
-    bool httpJsonPost(const std::string &, const std::string &, const std::string &,
+    std::string lastPost;
+    bool httpJsonPost(const std::string &, const std::string &, const std::string &body,
                       std::string &out, int &st, int) override {
-        st = 200; out = "true"; return true;
+        lastPost = body; st = 200; out = "true"; return true;
     }
 
     std::string loadSetting(const std::string &k) override { return store[k]; }
@@ -70,6 +71,8 @@ int main() {
         ui.handle(Input::Confirm);
         for (int i = 0; i < 300 && (a.loginG.isChecking() || !a.loginG.isOpen()); i++) std::this_thread::sleep_for(std::chrono::milliseconds(10));
         assert(a.loginG.isOpen());
+        assert(f.lastPost == "{\"p\":\"joao\",\"s\":\"segredo\"}");              // usuario e senha no POST
+        for (auto &kv : f.store) assert(kv.second.find("segredo") == std::string::npos && kv.first != "liberado");
         Fake f2; App a2(f2); UI u2(a2);
         a2.loginG.setLogin("joao");
         u2.loginFocus = 3; u2.handle(Input::Confirm);                                          // sem senha: nao verifica
