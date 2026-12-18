@@ -73,6 +73,10 @@ int main() {
         assert(a.loginG.isOpen());
         assert(f.lastPost == "{\"p\":\"joao\",\"s\":\"segredo\"}");              // usuario e senha no POST
         for (auto &kv : f.store) assert(kv.second.find("segredo") == std::string::npos && kv.first != "liberado");
+        a.loginG.savePassToDisk(f); assert(f.store["appsenha"] == "segredo" && a.loginG.passPersisted);   // login liberado: lembra
+        { Fake fl; fl.store["applogin"] = "joao"; fl.store["appsenha"] = "segredo"; App al(fl); al.loginG.loadFromDisk(fl);
+          assert(al.loginG.currentPass() == "segredo" && al.loginG.passPersisted); }
+        a.loginG.clearPassOnDisk(f); assert(f.store["appsenha"].empty() && a.loginG.currentPass().empty() && !a.loginG.passPersisted);   // bloqueado: esquece
         Fake f2; App a2(f2); UI u2(a2);
         a2.loginG.setLogin("joao");
         u2.loginFocus = 3; u2.handle(Input::Confirm);                                          // sem senha: nao verifica
