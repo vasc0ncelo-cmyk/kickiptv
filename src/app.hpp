@@ -1227,6 +1227,22 @@ inline bool loginguard::checkOnce(Platform &pf, const std::string &login, const 
 
 inline void loginguard::Guard::loadFromDisk(Platform &pf) {
     setLogin(pf.loadSetting("applogin"));
+    const std::string sv = pf.loadSetting("appsenha");
+    setPass(sv);
+    passPersisted = !sv.empty();
+}
+
+inline void loginguard::Guard::savePassToDisk(Platform &pf) {
+    const std::string pw = currentPass();
+    if (pw.empty()) return;
+    pf.saveSetting("appsenha", pw);
+    passPersisted = true;
+}
+
+inline void loginguard::Guard::clearPassOnDisk(Platform &pf) {
+    pf.saveSetting("appsenha", "");
+    setPass("");
+    passPersisted = false;
 }
 
 inline void loginguard::Guard::saveToDisk(Platform &pf) {

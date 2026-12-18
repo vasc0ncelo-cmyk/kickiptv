@@ -4573,10 +4573,16 @@ int main() {
     // (lista padrao NAO e mais fixa: ela entra na lista de escolha da tela Fontes; da para digitar, trocar e remover listas)
     ui.loadSaved();                           // ultimo streamer e lista M3U guardados
     app.loginG.loadFromDisk(pf);
-    // So o usuario fica salvo; a senha e pedida a cada abertura (nada e verificado ate apertar Entrar).
+    // Login uma vez so: com usuario+senha salvos (de um login liberado) entra sozinho; so pede de novo se o acesso for bloqueado.
     ui.screen = Screen::Login;
+    ui.loginPass = app.loginG.currentPass();
     ui.loginFocus = app.loginG.hasSavedLogin() ? 1 : 0;
-    app.say(app.loginG.hasSavedLogin() ? "Digite sua senha" : "Informe usuario e senha");
+    if (app.loginG.hasSavedLogin() && !app.loginG.currentPass().empty()) {
+        app.say("Verificando acesso...");
+        app.loginG.startCheck(pf, false, {});
+    } else {
+        app.say(app.loginG.hasSavedLogin() ? "Digite sua senha" : "Informe usuario e senha");
+    }
     if (!g_prevStage.empty()) app.say("Aviso: da ultima vez o app parou no passo: " + g_prevStage);
 #ifdef __OPTIMIZE__
     if (g_prevStage.empty()) app.say("Build " __DATE__ " " __TIME__ " (otimizado)");
@@ -4604,7 +4610,7 @@ int main() {
     // Protecao "fecha sempre ao abrir": enquanto a lista carrega (e uns segundos depois de aparecer no menu) fica gravado "bgload=1".
     // Se o app cair nesse intervalo, na proxima abertura a lista NAO e carregada sozinha (o app abre e explica), em vez de cair de novo.
     double bgloadClearAt = 0;
-    bool autoLoadList = false; int autoLoadFrames = 0;
+    bool autoLoadList = false; int autoLoadFrames = 0; bool donateShown = false;
     auto startLoader = [&](const std::string &url) {
         trace("lista-net-init");
         g_net.init();                                                 // a rede e inicializada na thread principal
@@ -4786,18 +4792,7 @@ int main() {
         }
     }
     trace("intro-ok");
-    ui.showDonateSplash();                    // antes de qualquer coisa: popup com o QR Code de doacao (X vermelho / O fecha)
-    if (ui.donateSplash) {                    // popup BLOQUEANTE: le o controle 60x por segundo ate fechar (antes o toque rapido se perdia durante o carregamento)
-        presentMenu();
-        for (int i = 0; ui.donateSplash && !g_quitting; i++) {
-            if (sysWantsStop()) { g_quitting = true; break; }
-            pin.poll();
-            if (pin.take() & (B_CROSS | B_CIRCLE | B_OPTIONS | B_TOUCH | B_SQUARE | B_TRIANGLE)) ui.donateSplash = false;
-            if (i % 180 == 179) presentMenu();                      // redesenha de vez em quando (o sistema pode ter coberto a tela)
-            sceKernelUsleep(16000);
-        }
-        presentMenu();                        // tira o popup da tela
-    }
+    // (o popup do QR de doacao agora aparece so DEPOIS do login: veja no laco principal)
     pf.progressTick = [&]() -> bool {         // durante o download da lista: redesenha o status e deixa cancelar com O
         if (sysWantsStop()) { g_quitting = true; return true; }      // PS: para o download da lista agora
         presentMenu();
@@ -5614,21 +5609,42 @@ int main() {
             if (nU + nD + nL + nR > 0) { dirty = true; lastPressT = nowSec(); }
         }
         lap("direcional");
-        if (mode == Mode::Menu && g_prefetchPaused) { g_prefetchPaused = false; try { app.startPrefetch(); } catch (...) {} }   // voltou ao menu: segue carregando o que falta
+        if (mode == Mode::Menu && ui.loginUnlocked() && g_prefetchPaused) { g_prefetchPaused = false; try { app.startPrefetch(); } catch (...) {} }   // voltou ao menu: segue carregando o que falta
         // Login: trava UI se nao liberado; revalida a cada 10 min no menu (nao roda em Play = nao corta video).
         if (mode == Mode::Menu) {
             const bool wasOpen = app.loginG.isOpen();
             ui.enforceLoginGate();
             if (wasOpen != app.loginG.isOpen()) dirty = true;
+            if (app.loginG.isOpen() && !app.loginG.passPersisted && !app.loginG.currentPass().empty()) app.loginG.savePassToDisk(pf);   // login liberado: guarda p/ nao pedir de novo
+            if (app.loginG.blockedVerdict() && app.loginG.passPersisted) {     // servidor disse "bloqueado": esquece a senha e volta para o login
+                app.loginG.clearPassOnDisk(pf);
+                ui.loginPass.clear(); ui.loginFocus = 1; dirty = true;
+            }
+            if (app.loginG.isOpen() && !donateShown) {   // 1a vez liberado: popup do QR de doacao (BLOQUEANTE: X/O/etc. fecham) e so entao as categorias comecam
+                donateShown = true;
+                ui.showDonateSplash();
+                if (ui.donateSplash) {
+                    presentMenu();
+                    for (int i = 0; ui.donateSplash && !g_quitting; i++) {
+                        if (sysWantsStop()) { g_quitting = true; break; }
+                        pin.poll();
+                        if (pin.take() & (B_CROSS | B_CIRCLE | B_OPTIONS | B_TOUCH | B_SQUARE | B_TRIANGLE)) ui.donateSplash = false;
+                        if (i % 180 == 179) presentMenu();
+                        sceKernelUsleep(16000);
+                    }
+                    presentMenu();
+                }
+                dirty = true;
+            }
             if (app.loginG.isOpen() && app.loginG.hasSavedLogin() && app.loginG.dueForRecheck() && !app.loginG.isChecking()) {
                 // keepOnNetFail=true: queda de rede nao derruba quem ja estava liberado
                 app.loginG.startCheck(pf, true, {});
             }
             if (ui.screen == Screen::Login) dirty = true;   // status "Verificando..." / resultado
         }
-        if (mode == Mode::Menu) app.prefetchMaybeStart();
-        if (mode == Mode::Menu && app.prefetchTick()) dirty = true;      // catalogo do painel chegando: a leitura pesada e feita na thread de rede; aqui so fatias de ~10 ms
-        if (mode == Mode::Menu && ui.autoOpenTick()) dirty = true;      // painel Xtream: abre a categoria quando o cursor para nela
+        if (mode == Mode::Menu && ui.loginUnlocked()) app.prefetchMaybeStart();      // categorias so depois do login
+        if (mode == Mode::Menu && ui.loginUnlocked() && app.prefetchTick()) dirty = true;      // catalogo do painel chegando: a leitura pesada e feita na thread de rede; aqui so fatias de ~10 ms
+        if (mode == Mode::Menu && ui.loginUnlocked() && ui.autoOpenTick()) dirty = true;      // painel Xtream: abre a categoria quando o cursor para nela
         lap("prefetch");
         if (pressed & B_L1)     { ui.handle(Input::PrevTab);  dirty = true; }
         if (pressed & B_R1)     { ui.handle(Input::NextTab);  dirty = true; }
@@ -5717,7 +5733,7 @@ int main() {
         lap("capas-lista");
         {   // lista de lives da Kick baixada com o menu parado (so uma vez): depois, entrar na Kick e instantaneo
             static bool kickPre = false; static int kickPreFrames = 0;
-            if (!kickPre && mode == Mode::Menu && !autoLoadList && ++kickPreFrames >= 250 && ui.screen == Screen::Home) { kickPre = true; try { ui.kickPrefetch(); } catch (...) {} dirty = true; trace("kick-prefetch"); }
+            if (!kickPre && mode == Mode::Menu && !autoLoadList && ui.loginUnlocked() && ++kickPreFrames >= 250 && ui.screen == Screen::Home) { kickPre = true; try { ui.kickPrefetch(); } catch (...) {} dirty = true; trace("kick-prefetch"); }
         }
         if (ui.reloadRequested) {                 // legado: requestReload agora chama startBackgroundReload direto
             ui.reloadRequested = false;
@@ -5890,7 +5906,7 @@ int main() {
             // ou dados que chegaram de threads (backdrop do banner). Tela parada = 0% de CPU.
             static double lastAnim = 0, lastPoll = 0;
             double tn = nowSec();
-            if (!g_quitting && tn - lastPoll >= 0.25) { lastPoll = tn; if (ui.asyncPoll()) dirty = true; }
+            if (!g_quitting && ui.loginUnlocked() && tn - lastPoll >= 0.25) { lastPoll = tn; if (ui.asyncPoll()) dirty = true; }
             lap("asyncPoll");
             if (!g_quitting && ui.needsFrame(tn) && tn - lastAnim >= 0.033) { lastAnim = tn; dirty = true; }
         }

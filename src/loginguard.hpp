@@ -1,6 +1,7 @@
 #pragma once
 // Login proprio do app (plano B), separado da lista/Xtream.
-// - Guarda so o texto do login em /data/kickiptv_applogin.txt (via Platform::saveSetting "applogin").
+// - Guarda o usuario ("applogin") e, DEPOIS de um login liberado, a senha ("appsenha") em /data, para entrar sozinho nas proximas aberturas.
+//   A senha e apagada do disco quando o servidor responde que o acesso foi bloqueado (ai o login e pedido de novo).
 // - Nunca grava o status "liberado" em disco: ele vem so da rede.
 // - POST JSON em RPC status_login no Supabase; so libera com HTTP 200 e corpo true.
 // As funcoes que usam Platform sao definidas no final de app.hpp (apos struct Platform).
@@ -96,6 +97,14 @@ struct Guard {
         std::lock_guard<std::mutex> lk(mu);
         pass = s.size() > 64 ? s.substr(0, 64) : s;
     }
+
+    bool passPersisted = false;   // a senha atual ja esta no disco
+    // Sem resposta definitiva de "bloqueado" nao mexe: so vale com rede OK + HTTP 200 + resposta false.
+    bool blockedVerdict() const {
+        return !checking.load() && lastCheckMs.load() != 0 && lastNetOk.load() && lastHttp.load() == 200 && !liberado.load();
+    }
+    void savePassToDisk(Platform &pf);
+    void clearPassOnDisk(Platform &pf);
 
     void loadFromDisk(Platform &pf);
     void saveToDisk(Platform &pf);
