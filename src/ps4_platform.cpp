@@ -4902,6 +4902,22 @@ int main() {
             }
         }
         uint32_t now = pin.held | pressed;
+        // Acesso bloqueado ENQUANTO assiste: revalida a cada 45 s (so em reproducao; queda de rede nao derruba) e, se o servidor disser
+        // "bloqueado", para o video na hora e volta para o login.
+        if (mode == Mode::Play && !g_quitting) {
+            if (app.loginG.isOpen() && app.loginG.hasSavedLogin() && app.loginG.dueForRecheck(45) && !app.loginG.isChecking())
+                app.loginG.startCheck(pf, true, {});
+            if (!app.loginG.isOpen() && !app.loginG.isChecking() && app.loginG.blockedVerdict()) {
+                trace("acesso-bloqueado-durante-video");
+                try { player.stop(); } catch (...) {}
+                player.quietWait = false; player.showOpts = false; player.showInfo = false;
+                player.epUrls.clear(); player.epTitles.clear(); player.epIndex = -1;
+                mode = Mode::Menu; dirty = true;
+                app.say("Acesso bloqueado");
+                sceKernelUsleep(16000);
+                continue;
+            }
+        }
         // --- Botao PS / Fechar aplicativo / troca de app ---
         // Ao ir pro background: para player + workers o mais rapido possivel
         // (se o usuario escolher "Fechar aplicativo", o sistema mata o processo;

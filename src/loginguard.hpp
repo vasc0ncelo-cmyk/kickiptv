@@ -110,14 +110,14 @@ struct Guard {
     void saveToDisk(Platform &pf);
     // keepOnNetFail: se ja liberado e a rede falhar, nao derruba (nao corta video/sessao).
     void startCheck(Platform &pf, bool keepOnNetFail, std::function<void()> onDone = {});
-    bool dueForRecheck() const {
+    bool dueForRecheck(int everySec = kRecheckSec) const {
         const int64_t last = lastCheckMs.load();
         if (last == 0) return true;
         using clock = std::chrono::steady_clock;
         const int64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(
                                 clock::now().time_since_epoch())
                                 .count();
-        return (now - last) >= (int64_t)kRecheckSec * 1000;
+        return (now - last) >= (int64_t)everySec * 1000;
     }
     bool isOpen() const { return liberado.load(); }
     bool isChecking() const { return checking.load(); }
