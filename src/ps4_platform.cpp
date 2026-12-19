@@ -2041,7 +2041,7 @@ struct AudioPump {
 // Qualidade da live (Kick): 0 Fluido = ate 30 fps (no 60 fps da Kick isso cai em 480p) | 1 Equilibrado (padrao) = 720p com o video em 60 fps
 // baixado, mas a TELA desenha 1 quadro a cada 2 (custo de CPU de 30 fps, imagem 720p); apos um congelamento volta sozinho para o Fluido |
 // 2 Maxima = 720p60 desenhando tudo | 3 Ultra = 1080p60.
-static std::atomic<int> g_quality{3};   // padrao: Ultra 1080p60. Cai sozinho para 480p/360p se a live congelar (livebuf::capHeight)
+static std::atomic<int> g_quality{2};   // padrao: Maxima 720p60 (1080p60 era pesado demais para o CPU do PS4: ~20 quadros/s). Depois de um congelamento cai para a variante de 30 fps (veja fpsCap).
 static const int kQualityCount = 4;
 static const char *kQualityName[kQualityCount] = {"Fluido 30fps", "Equilibrado 720p", "Maxima 720p60", "Ultra 1080p60"};
 
@@ -2213,7 +2213,7 @@ struct HlsFeeder {
             const int stalls = liveRecentStalls();                                     // congelamentos nos ultimos 5 min
             const int q = g_quality.load();
             const int maxH = livebuf::capHeight(q == 3 ? 1080 : 720, stalls);
-            const int fpsCap = (q == 0 || (q == 1 && stalls > 0)) ? 30 : 0;       // Equilibrado: depois de congelar, volta a variante de 30 fps
+            const int fpsCap = (q == 0 || ((q == 1 || q == 2) && stalls > 0)) ? 30 : 0;       // Equilibrado: depois de congelar, volta a variante de 30 fps
             int i = hlsPickVariant(v, maxH, fpsCap);
             if (i < 0) { fail("playlist mestre sem variantes"); return; }
             mediaUrl = hlsResolve(url, v[i].uri);

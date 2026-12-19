@@ -108,6 +108,9 @@ int g_audRecN = 0;
 unsigned g_audCbBase = 0;                                // g_audCb quando este arquivo comecou (nenhum callback desde entao = audio nunca iniciou)
 int g_aoReloadN = 0;
 std::chrono::steady_clock::time_point g_aoReloadT = std::chrono::steady_clock::now();
+bool g_syncDesync = false;                               // "video-sync=desync" ligado por um travamento: o video NAO segue mais o audio ate voltar para "audio"
+unsigned g_syncDesyncCb = 0;
+std::chrono::steady_clock::time_point g_syncDesyncT{};
 int g_stallKicks = 0;                                    // tentativas de destravar o video nesta reproducao
 std::chrono::steady_clock::time_point g_lastFrameT = std::chrono::steady_clock::now();
 // quadro reduzido (render interno <= 1280 de largura) e mapa da ampliacao: zerados a cada troca de midia
@@ -493,7 +496,7 @@ static void handleEvent(mpv_event *ev, bool *gotLoaded, bool *gotFail) {
         if (g_reconSt.load() == 2) {                     // reabertura automatica deu certo
             g_reconSt = 0;
             g_recon.okAt = std::chrono::steady_clock::now();
-            g_lastFrameT = g_recon.okAt; g_stallKicks = 0;
+            g_lastFrameT = g_recon.okAt; g_stallKicks = 0; if (g_syncDesync && g_mpv) { mpv_set_property_string(g_mpv, "video-sync", "audio"); g_syncDesync = false; }
             g_audWatchT = g_recon.okAt; g_audWatchCb = g_audCb.load();
             tr("mpv-reconectado: arquivo reaberto");
         }
@@ -608,6 +611,7 @@ static void reconRunLocked() {
     const char *cmd[] = {"loadfile", g_curWrap.c_str(), "replace", opts.empty() ? nullptr : opts.c_str(), nullptr};
     const int rc = mpv_command_async(g_mpv, 0, cmd);
     g_lastFrameT = std::chrono::steady_clock::now(); g_stallKicks = 0;
+    if (g_syncDesync && g_mpv) { mpv_set_property_string(g_mpv, "video-sync", "audio"); g_syncDesync = false; }
     if (rc < 0) { reconScheduleLocked(std::string("loadfile recusado: ") + mpv_error_string(rc)); return; }
     g_recon.at = g_lastFrameT + std::chrono::seconds(25);        // prazo para o FILE_LOADED
     g_reconSt = 2;
@@ -807,7 +811,7 @@ bool play(const std::string &url, bool live, long long startSec) {
         g_smoothOn = true; g_smoothMs = 0; g_smoothN = 0; g_smoothSlowWin = 0;      // cada video comeca com a ampliacao suave
         g_capW = 1280; g_hwErrCount = 0; g_hwErrT0 = std::chrono::steady_clock::now(); g_endSeen = false; g_vodPlay = !live;
         g_startSeen = false; g_curEntry = -1;              // eventos do arquivo antigo (fim/erro/eof) nao valem para este
-        g_stallKicks = 0; g_lastFrameT = std::chrono::steady_clock::now();
+        g_stallKicks = 0; g_syncDesync = false; g_lastFrameT = std::chrono::steady_clock::now();
         reconResetLocked();                                // midia nova: tentativas da anterior canceladas
         g_audWatchCb = g_audCb.load(); g_audWatchT = g_lastFrameT; g_audLastRecT = g_lastFrameT; g_audRecN = 0;
         g_audCbBase = g_audCb.load(); g_aoReloadN = 0; g_aoReloadT = g_lastFrameT;
@@ -1076,13 +1080,26 @@ void poll() {
     // imagem parada: tocando (nao pausado, sem esperar rede) mas nenhum quadro novo ha 2 s. O video segue o RELOGIO DO AUDIO ("video-sync=audio");
     // se o dispositivo de audio nao entrega amostras o relogio para (pos=0, imagem congelada). Entao: 1) passa o video para o relogio do
     // sistema ("desync": a imagem volta na hora), 2) empurra 0,2 s. A proxima midia volta ao "audio".
+    // Voltou a andar o relogio do audio (o audio esta tocando de novo)? Entao o video volta a SEGUIR O AUDIO. Ficar em "desync" deixava o video
+    // atrasado em relacao ao som para sempre (audio "adiantado") depois de uma reconexao/travada: o mpv descarta quadros ate alcancar o audio.
+    if (g_syncDesync && g_open && !g_paused && !g_buffering) {
+        const auto nw = std::chrono::steady_clock::now();
+        if (std::chrono::duration_cast<std::chrono::milliseconds>(nw - g_syncDesyncT).count() >= 1500 && (g_audCb.load() - g_syncDesyncCb) >= 40) {
+            mpv_set_property_string(g_mpv, "video-sync", "audio");
+            g_syncDesync = false; g_stallKicks = 0; g_lastFrameT = nw;
+            tr("mpv-sync-audio-restaurado");
+        }
+    }
     if (g_open && !g_paused && !g_buffering && g_stallKicks < 3) {
         const auto nw = std::chrono::steady_clock::now();
         if (std::chrono::duration_cast<std::chrono::milliseconds>(nw - g_lastFrameT).count() >= 2000) {
             g_stallKicks++; g_lastFrameT = nw;
             char tb[120]; snprintf(tb, sizeof tb, "mpv-travado #%d: audio cb=%u (+%u) pausa=%d", g_stallKicks, g_audCb.load(), g_audCb.load() - g_audCbLast, g_audPause.load());
             tr(tb);
-            if (g_stallKicks == 1) mpv_set_property_string(g_mpv, "video-sync", "desync");
+            if (g_stallKicks == 1) {
+                mpv_set_property_string(g_mpv, "video-sync", "desync");
+                g_syncDesync = true; g_syncDesyncCb = g_audCb.load(); g_syncDesyncT = nw;
+            }
             else { const char *c[] = {"seek", "0.2", "relative", nullptr}; mpv_command_async(g_mpv, 0, c); }
         }
     }
