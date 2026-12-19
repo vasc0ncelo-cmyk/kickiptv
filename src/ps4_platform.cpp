@@ -4572,6 +4572,7 @@ int main() {
 
     // (lista padrao NAO e mais fixa: ela entra na lista de escolha da tela Fontes; da para digitar, trocar e remover listas)
     ui.loadSaved();                           // ultimo streamer e lista M3U guardados
+    { const std::string v = pf.loadSetting("avdelay"); if (!v.empty()) mpv_player::setAudioDelay(atoi(v.c_str()) / 1000.0); }   // ajuste de sincronismo das lives (L2/R2)
     app.loginG.loadFromDisk(pf);
     // Login uma vez so: com usuario+senha salvos (de um login liberado) entra sozinho; so pede de novo se o acesso for bloqueado.
     ui.screen = Screen::Login;
@@ -5312,6 +5313,15 @@ int main() {
                     mpv_player::seekRelative((double)d);
                     char b[32]; snprintf(b, sizeof b, "%+d s", player.mpvSeekAcc);
                     player.toastText = b; player.toastUntil = tn + 1.2;
+                }
+                if (!player.isVod && !player.showOpts && (pressed & (B_L2 | B_R2))) {      // live: L2/R2 acertam o sincronismo (R2 = som mais tarde, L2 = som mais cedo)
+                    int ms = (int)(mpv_player::audioDelay() * 1000.0 + 0.5) + ((pressed & B_R2) ? 20 : -20);
+                    if (ms < 0) ms = 0;
+                    if (ms > 1000) ms = 1000;
+                    mpv_player::setAudioDelay(ms / 1000.0);
+                    pf.saveSetting("avdelay", std::to_string(ms));
+                    char b[48]; snprintf(b, sizeof b, "Atraso do som: %d ms", ms);
+                    player.toastText = b; player.toastUntil = tn + 1.5;
                 }
                 if (pressed & B_SQUARE) {
                     player.muted = !player.muted; mpv_player::setMute(player.muted);

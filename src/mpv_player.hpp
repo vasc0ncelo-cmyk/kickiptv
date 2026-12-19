@@ -52,6 +52,9 @@ void setMute(bool on);
 // Proporcao da tela (so filmes/series): 0 = original (barras pretas), 1 = esticar (preenche distorcendo), 2 = preencher/zoom (corta as bordas)
 void setAspect(int mode);
 void setSpeed(double rate);
+// Ajuste de sincronismo audio/video das lives (segundos que o AUDIO e atrasado). Padrao 0.10: o video do PS4 chega ~0,1 s depois do som (render por software + fila de tela).
+void setAudioDelay(double sec);
+double audioDelay();
 bool seekSec(double sec);
 bool seekRelative(double deltaSec);
 void stop();

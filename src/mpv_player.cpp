@@ -28,6 +28,8 @@ void pause(bool) {}
 void setMute(bool) {}
 void setAspect(int) {}
 void setSpeed(double) {}
+void setAudioDelay(double) {}
+double audioDelay() { return 0; }
 bool seekSec(double) { return false; }
 bool seekRelative(double) { return false; }
 void stop() {}
@@ -71,6 +73,8 @@ std::atomic<bool> g_open{false};
 std::atomic<bool> g_paused{false};
 std::atomic<bool> g_eof{false};
 std::atomic<bool> g_failed{false};
+double g_audioDelayLive = 0.10;                          // s: atraso aplicado ao AUDIO das lives (mpv: audio-delay negativo atrasa o som)
+bool g_livePlaying = false;
 std::atomic<bool> g_buffering{false};
 std::atomic<int> g_bufPct{0};
 std::string g_err;
@@ -827,6 +831,8 @@ bool play(const std::string &url, bool live, long long startSec) {
         // Live da Kick: memoria curta (o PS4 fechava o app depois de alguns minutos: 160 MiB de demuxer + 45 s de readahead + buffers do
         // alimentador somavam mais do que o app pode ter) e sem force-seekable (nao e arquivo).
         const bool kickLive = url.compare(0, 11, "kicklive://") == 0;
+        g_livePlaying = kickLive;
+        { char ad[32]; snprintf(ad, sizeof ad, "%.3f", kickLive ? -g_audioDelayLive : 0.0); mpv_set_property_string(g_mpv, "audio-delay", ad); }   // live da Kick: som um pouco depois (compensa a latencia do video por software)
         // ---- Decodificacao por HARDWARE: SO lives da Kick e canais ao vivo (live=true). Filme/serie/VOD: software. ----
         // (1) Por que caia em software: em mpv 0.36 "vd" e uma lista de NOMES de decoder ("h264_videodec2"). O prefixo "lavc:" (sintaxe
         //     antiga) nao casa com nenhum decoder e e ignorado em silencio -> ordem padrao (h264 por software vem primeiro).
@@ -976,6 +982,17 @@ void pause(bool on) {
     mpv_set_property(g_mpv, "pause", MPV_FORMAT_FLAG, &f);
     g_paused = on;
 }
+
+void setAudioDelay(double sec) {
+    if (sec < 0) sec = 0;
+    if (sec > 1.0) sec = 1.0;
+    std::lock_guard<std::mutex> lk(g_mx);
+    g_audioDelayLive = sec;
+    if (!g_mpv || !g_open || !g_livePlaying) return;
+    char ad[32]; snprintf(ad, sizeof ad, "%.3f", -sec);
+    mpv_set_property_string(g_mpv, "audio-delay", ad);
+}
+double audioDelay() { return g_audioDelayLive; }
 
 void setSpeed(double rate) {
     std::lock_guard<std::mutex> lk(g_mx);
