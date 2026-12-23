@@ -1,6 +1,8 @@
 #pragma once
 #include "thrprio.hpp"
 #include <ctime>
+#include <random>
+#include <cstdlib>
 // Logica do app independente de plataforma (testavel no PC).
 #include "kick.hpp"
 #include "kickapi.hpp"
@@ -1210,11 +1212,26 @@ struct App {
 
 
 // ---- loginguard: usa Platform (definido acima) ----
-inline bool loginguard::checkOnce(Platform &pf, const std::string &login, const std::string &pass, int &httpStatus, bool &netOk) {
+inline bool loginguard::checkOnce(Platform &pf, const std::string &login, const std::string &pass, const std::string &device,
+                                  int &httpStatus, bool &netOk, Verdict &verdict) {
     httpStatus = 0;
     netOk = false;
+    verdict = Verdict{};
     const std::string q = trimLogin(login);
     if (q.empty()) return false;
+    // 1) status_login_v2 (motivo + validade + limite de aparelhos)
+    {
+        const std::string body = std::string("{\"p\":") + jsonString(q) + ",\"s\":" + jsonString(pass) + ",\"d\":" + jsonString(device) + "}";
+        std::string out;
+        int st = 0;
+        const bool ok = pf.httpJsonPost(kRpcUrlV2, kApiKey, body, out, st, kTimeoutSec);
+        httpStatus = st;
+        netOk = ok;
+        if (!ok) return false;
+        if (st == 200 && parseVerdict(out, verdict)) return verdict.ok;
+        if (st != 404 && !(st == 200)) return false;        // erro real (rede/servidor): nao cai no v1
+    }
+    // 2) servidor antigo (v2 ainda nao criada): status_login so com {p,s}
     const std::string body = std::string("{\"p\":") + jsonString(q) + ",\"s\":" + jsonString(pass) + "}";
     std::string out;
     int st = 0;
@@ -1222,12 +1239,22 @@ inline bool loginguard::checkOnce(Platform &pf, const std::string &login, const 
     httpStatus = st;
     netOk = ok;
     if (!ok || st != 200) return false;
-    return bodyIsTrue(out);
+    verdict.ok = bodyIsTrue(out);
+    return verdict.ok;
 }
 
 inline void loginguard::Guard::loadFromDisk(Platform &pf) {
     setLogin(pf.loadSetting("applogin"));
-    const std::string sv = pf.loadSetting("appsenha");
+    std::string dv = pf.loadSetting("appdevice");
+    if (dv.size() < 8) {                                   // 1a vez: id aleatorio deste aparelho (limite de aparelhos no servidor)
+        static const char hx[] = "0123456789abcdef";
+        std::mt19937_64 rng((uint64_t)std::chrono::steady_clock::now().time_since_epoch().count() ^ (uint64_t)(uintptr_t)this ^ (uint64_t)time(nullptr) * 0x9E3779B97F4A7C15ull);
+        dv.clear();
+        for (int i = 0; i < 20; i++) dv += hx[rng() & 15];
+        pf.saveSetting("appdevice", dv);
+    }
+    { std::lock_guard<std::mutex> lk(mu); device = dv; }
+    const std::string sv = deobfuscatePass(pf.loadSetting("appsenha"), dv);
     setPass(sv);
     passPersisted = !sv.empty();
 }
@@ -1235,7 +1262,7 @@ inline void loginguard::Guard::loadFromDisk(Platform &pf) {
 inline void loginguard::Guard::savePassToDisk(Platform &pf) {
     const std::string pw = currentPass();
     if (pw.empty()) return;
-    pf.saveSetting("appsenha", pw);
+    pf.saveSetting("appsenha", obfuscatePass(pw, currentDevice()));
     passPersisted = true;
 }
 
@@ -1264,7 +1291,14 @@ inline void loginguard::Guard::startCheck(Platform &pf, bool keepOnNetFail, std:
     std::thread([this, &pf, q, pw, keepOnNetFail, onDone]() {
         int st = 0; bool net = false;
         bool ok = false;
-        try { ok = checkOnce(pf, q, pw, st, net); } catch (...) { ok = false; net = false; st = 0; }
+        Verdict vd;
+        try { ok = checkOnce(pf, q, pw, currentDevice(), st, net, vd); } catch (...) { ok = false; net = false; st = 0; }
+        if (net && st == 200) {
+            { std::lock_guard<std::mutex> lk(mu); motivo = vd.motivo; }
+            using clk = std::chrono::steady_clock;
+            restamAtMs.store(std::chrono::duration_cast<std::chrono::milliseconds>(clk::now().time_since_epoch()).count());
+            restamS.store(ok ? vd.restamS : -1);
+        }
         lastHttp.store(st);
         lastNetOk.store(net);
         if (ok) liberado.store(true);

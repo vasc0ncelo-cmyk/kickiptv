@@ -2508,12 +2508,12 @@ private:
             else if (!q.empty() && !app.loginG.isOpen() && app.loginG.lastCheckMs.load() != 0) {
                 const int hs = app.loginG.lastHttp.load();
                 if (!app.loginG.lastNetOk.load()) st = "Sem rede ou servidor offline";
-                else if (hs == 200) st = "Acesso nao liberado";
+                else if (hs == 200) { const std::string mt = loginguard::motivoText(app.loginG.currentMotivo()); st = mt.empty() ? "Acesso nao liberado" : mt; }
                 else if (hs > 0) st = "Erro HTTP " + std::to_string(hs);
                 else st = "Nao foi possivel verificar";
             } else if (!app.lastStatus.empty() && app.lastStatus != "Pronto" && app.lastStatus.compare(0, 5, "Build") != 0) st = app.lastStatus;
             else st = "X escolher   |   Triangulo: mostrar/ocultar senha";
-            uiSansC(r, W / 2, Y(900), st, st.compare(0, 6, "Acesso") == 0 || st.compare(0, 3, "Sem") == 0 || st.compare(0, 4, "Erro") == 0 ? 0xFFFF6B6B : 0xFFB9C0B9, (float)S(24), SansRegular);
+            uiSansC(r, W / 2, Y(900), st, st.compare(0, 6, "Acesso") == 0 || st.compare(0, 7, "Usuario") == 0 || st.compare(0, 6, "Muitas") == 0 || st.compare(0, 6, "Limite") == 0 || st.compare(0, 3, "Sem") == 0 || st.compare(0, 4, "Erro") == 0 ? 0xFFFF6B6B : 0xFFB9C0B9, (float)S(24), SansRegular);
         }
     }
 
@@ -2545,8 +2545,18 @@ private:
         unsigned dot = AMBER;
         if (st.find("Falha") != std::string::npos || st.find("offline") != std::string::npos || st.find("invalido") != std::string::npos || st.find("Aviso") != std::string::npos) dot = RED;
         else if (st.compare(0, 10, "Assistindo") == 0 || st == "Pronto" || st.compare(0, 6, "Canais") == 0) dot = GREEN;
+        std::string shown = st;
+        if (screen == Screen::Home && loginUnlocked()) {            // validade do acesso (so aparece se o painel definiu prazo)
+            const int64_t rs = app.loginG.restamNow();
+            const std::string vt = app.loginG.validityNow();
+            if (!vt.empty()) {
+                if (rs < 7 * 86400) dot = AMBER;
+                shown = (st.empty() || st == "Pronto") ? vt : st + "   |   " + vt;
+                if (rs < 86400) shown += "  (renove!)";
+            }
+        }
         r.roundRect(73, cy - 6, 12, 12, 6, dot);
-        uiText(r, 98, cy - 11, uiFit(r, st, 22, hx - 98 - 30), SOFT, 22);
+        uiText(r, 98, cy - 11, uiFit(r, shown, 22, hx - 98 - 30), SOFT, 22);
     }
 
 public:

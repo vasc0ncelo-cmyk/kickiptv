@@ -1169,7 +1169,8 @@ void poll() {
         int rn = g_renderN.exchange(0); long long ru = g_renderUs.exchange(0);
         unsigned cb = g_audCb.load();
         const std::string cacheB = propStr("demuxer-cache-state/total-bytes");     // cresce sem parar = vazamento do cache; deve ficar abaixo do limite
-        char b[230]; snprintf(b, sizeof b, "mpv-perf fps=%.1f drop-vo=%lld drop-dec=%lld pos=%.0f render=%.0fms(n=%d) audio-cb=%u pausa=%d cache=%sB smooth=%d", fps, (long long)vo, (long long)dec, g_pos, rn ? ru / 1000.0 / rn : 0.0, rn, cb - g_audCbLast, g_audPause.load(), cacheB.c_str(), g_smoothOn ? 1 : 0);
+        const std::string avs = propStr("avsync");     // diferenca audio-video segundo o mpv (s); so mede o que o mpv ve, nao a latencia da TV
+        char b[300]; snprintf(b, sizeof b, "mpv-perf avsync=%s adelay=%.0fms fps=%.1f drop-vo=%lld drop-dec=%lld pos=%.0f render=%.0fms(n=%d) audio-cb=%u pausa=%d cache=%sB smooth=%d", avs.c_str(), g_audioDelayLive * 1000.0, fps, (long long)vo, (long long)dec, g_pos, rn ? ru / 1000.0 / rn : 0.0, rn, cb - g_audCbLast, g_audPause.load(), cacheB.c_str(), g_smoothOn ? 1 : 0);
         g_audCbLast = cb;
         tr(b);
     }

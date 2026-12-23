@@ -10,6 +10,7 @@
 #include <chrono>
 #include <cctype>
 #include <cstdio>
+#include <cstdlib>
 #include <functional>
 #include <mutex>
 #include <string>
@@ -21,6 +22,8 @@ namespace loginguard {
 
 static constexpr const char *kRpcUrl =
     "https://niwplivwwsawypqznauo.supabase.co/rest/v1/rpc/status_login";
+static constexpr const char *kRpcUrlV2 =
+    "https://niwplivwwsawypqznauo.supabase.co/rest/v1/rpc/status_login_v2";
 static constexpr const char *kApiKey =
     "sb_publishable_381wKemUlkbAcnoVjIoV8Q_m0QJ9GkM";
 static constexpr int kTimeoutSec = 6;
@@ -66,7 +69,91 @@ inline bool bodyIsTrue(std::string body) {
     return false;
 }
 
-bool checkOnce(Platform &pf, const std::string &login, const std::string &pass, int &httpStatus, bool &netOk);
+// Resposta do servidor (status_login_v2): {"ok":true,"motivo":"ok","restam_s":123,"expira_em":"..."}
+struct Verdict {
+    bool ok = false;
+    std::string motivo;      // ok | bloqueado | expirado | invalido | pendente | limite | tentativas | (vazio = servidor antigo)
+    int64_t restamS = -1;    // segundos de acesso que faltam (-1 = sem validade / desconhecido)
+    bool v2 = false;         // o servidor respondeu no formato novo
+};
+
+// Le um campo simples de um JSON plano (sem aninhamento): texto, numero ou true/false/null.
+inline std::string jsonField(const std::string &j, const std::string &key) {
+    const std::string k = "\"" + key + "\"";
+    size_t p = j.find(k);
+    if (p == std::string::npos) return {};
+    p = j.find(':', p + k.size());
+    if (p == std::string::npos) return {};
+    p++;
+    while (p < j.size() && (j[p] == ' ' || j[p] == '\t' || j[p] == '\n' || j[p] == '\r')) p++;
+    if (p >= j.size()) return {};
+    if (j[p] == '"') {
+        std::string o;
+        for (size_t i = p + 1; i < j.size() && j[i] != '"'; i++) { if (j[i] == '\\' && i + 1 < j.size()) i++; o += j[i]; }
+        return o;
+    }
+    size_t e = p;
+    while (e < j.size() && j[e] != ',' && j[e] != '}' && j[e] != ' ' && j[e] != '\n' && j[e] != '\r') e++;
+    return j.substr(p, e - p);
+}
+
+inline bool parseVerdict(const std::string &body, Verdict &v) {
+    if (body.find("\"ok\"") == std::string::npos) return false;
+    v.v2 = true;
+    v.ok = jsonField(body, "ok") == "true";
+    v.motivo = jsonField(body, "motivo");
+    const std::string r = jsonField(body, "restam_s");
+    v.restamS = (r.empty() || r == "null") ? -1 : (int64_t)atoll(r.c_str());
+    return true;
+}
+
+inline std::string motivoText(const std::string &m) {
+    if (m == "expirado") return "Acesso expirado";
+    if (m == "bloqueado") return "Acesso bloqueado";
+    if (m == "invalido") return "Usuario ou senha invalidos";
+    if (m == "pendente") return "Acesso ainda nao ativado";
+    if (m == "limite") return "Limite de aparelhos atingido";
+    if (m == "tentativas") return "Muitas tentativas. Tente em alguns minutos";
+    return {};
+}
+
+inline std::string validityText(int64_t restamS) {
+    if (restamS < 0) return {};
+    const int64_t d = restamS / 86400, h = (restamS % 86400) / 3600, m = (restamS % 3600) / 60;
+    char b[64];
+    if (d >= 2) snprintf(b, sizeof b, "Acesso: %lld dias", (long long)d);
+    else if (d == 1) snprintf(b, sizeof b, "Acesso: 1 dia e %lldh", (long long)h);
+    else if (h >= 1) snprintf(b, sizeof b, "Acesso: %lldh %lldmin", (long long)h, (long long)m);
+    else snprintf(b, sizeof b, "Acesso: %lld min", (long long)m);
+    return b;
+}
+
+// Ofuscacao da senha salva no disco (NAO e criptografia: so evita ler a senha abrindo o arquivo). Formato "o1:<hex>".
+inline std::string obfuscatePass(const std::string &pw, const std::string &key) {
+    if (pw.empty() || key.empty()) return pw;
+    std::string o = "o1:";
+    char b[4];
+    for (size_t i = 0; i < pw.size(); i++) {
+        unsigned char c = (unsigned char)pw[i] ^ (unsigned char)key[i % key.size()] ^ (unsigned char)(0x5A + i * 7);
+        snprintf(b, sizeof b, "%02x", c);
+        o += b;
+    }
+    return o;
+}
+inline std::string deobfuscatePass(const std::string &s, const std::string &key) {
+    if (s.compare(0, 3, "o1:") != 0) return s;            // formato antigo (texto puro): continua valendo
+    if (key.empty() || (s.size() - 3) % 2) return {};
+    std::string o;
+    for (size_t i = 3, k = 0; i + 1 < s.size(); i += 2, k++) {
+        unsigned v = 0;
+        if (sscanf(s.c_str() + i, "%2x", &v) != 1) return {};
+        o += (char)((unsigned char)v ^ (unsigned char)key[k % key.size()] ^ (unsigned char)(0x5A + k * 7));
+    }
+    return o;
+}
+
+bool checkOnce(Platform &pf, const std::string &login, const std::string &pass, const std::string &device,
+               int &httpStatus, bool &netOk, Verdict &verdict);
 
 struct Guard {
     std::atomic<bool> liberado{false};
@@ -97,6 +184,24 @@ struct Guard {
         std::lock_guard<std::mutex> lk(mu);
         pass = s.size() > 64 ? s.substr(0, 64) : s;
     }
+
+    // Validade / motivo do ultimo servidor v2 (so na memoria).
+    std::string motivo;                    // protegido por mu
+    std::string device;                    // id deste aparelho (salvo em "appdevice")
+    std::atomic<int64_t> restamS{-1};
+    std::atomic<int64_t> restamAtMs{0};
+    std::string currentMotivo() { std::lock_guard<std::mutex> lk(mu); return motivo; }
+    std::string currentDevice() { std::lock_guard<std::mutex> lk(mu); return device; }
+    // segundos restantes agora (desconta o tempo desde a ultima resposta); -1 = sem validade
+    int64_t restamNow() const {
+        const int64_t r = restamS.load();
+        if (r < 0) return -1;
+        using clock = std::chrono::steady_clock;
+        const int64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(clock::now().time_since_epoch()).count();
+        const int64_t el = (now - restamAtMs.load()) / 1000;
+        return r > el ? r - el : 0;
+    }
+    std::string validityNow() const { return validityText(restamNow()); }
 
     bool passPersisted = false;   // a senha atual ja esta no disco
     // Sem resposta definitiva de "bloqueado" nao mexe: so vale com rede OK + HTTP 200 + resposta false.
