@@ -60,6 +60,15 @@ struct Rec : Renderer {
 };
 
 int main() {
+    {   // versao nova: listas antigas somem 1 vez e fica so a lista do app
+        Fake f; f.store["m3u"] = "http://velha.com/a.m3u"; f.store["m3ulists"] = "http://velha.com/a.m3u\nhttp://velha2.com/b.m3u\n"; f.store["m3useed"] = "1";
+        App a(f); UI u(a); u.loadSaved();
+        const auto d = defaultListUrls();
+        assert(u.m3uLists.size() == 1 && u.m3uLists[0] == d.front() && u.m3uUrl == d.front() && f.store["listmig"] == "2");
+        u.addSavedList("http://nova.com/c.m3u");                       // depois da migracao o usuario pode adicionar de novo e nao e apagado
+        UI u2(a); u2.loadSaved(); assert(u2.m3uLists.size() == 2);
+    }
+
     {   // login v2: motivo, validade, ofuscacao da senha
         using namespace loginguard;
         Verdict v;
@@ -449,7 +458,7 @@ int main() {
     }
     // --- listas por FTP: lista1.txt (link / "servidor usuario senha") e lista2.m3u (arquivo) viram "Lista IPTV N" sem mostrar o endereco ---
     {
-        Fake f2; f2.store["m3useed"] = "1"; f2.files["/data/kickiptv_listas/lista1.txt"] = "\n  srv.exemplo.com usuario senha \n";
+        Fake f2; f2.store["m3useed"] = "1"; f2.store["listmig"] = "2"; f2.files["/data/kickiptv_listas/lista1.txt"] = "\n  srv.exemplo.com usuario senha \n";
         f2.files["/data/kickiptv_listas/lista2.m3u"] = "#EXTM3U\n";
         App a2(f2); unlockLogin(a2); UI u2(a2); u2.loadSaved();
         assert(u2.m3uLists.size() == 2);
