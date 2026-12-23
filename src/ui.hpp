@@ -753,6 +753,17 @@ struct UI {
         kickFavs = kickapi::splitSlugs(app.pf.loadSetting("kickfav"));
         kickHist = kickapi::splitSlugs(app.pf.loadSetting("kickhist"));
         m3uUrl = app.pf.loadSetting("m3u");
+        if (defaultUrl.empty() && app.pf.loadSetting("listmig") != "2") {      // versao nova: apaga as listas antigas salvas e fica so a lista do app (1 vez)
+            const auto d = defaultListUrls();
+            if (!d.empty()) {
+                m3uUrl = d.front();
+                app.pf.saveSetting("m3u", m3uUrl);
+                app.pf.saveSetting("m3ulists", d.front() + "\n");
+                app.pf.saveSetting("m3useed", "1");
+                app.pf.cacheClear();                                           // copia local da lista antiga nao serve mais
+                app.pf.saveSetting("listmig", "2");
+            }
+        }
         if (!defaultUrl.empty()) m3uUrl = defaultUrl;       // lista fixa (so se a plataforma preencher defaultUrl; o app nao preenche mais)
         m3uLists.clear();
         { const std::string raw = app.pf.loadSetting("m3ulists"); size_t st = 0;      // uma URL por linha
