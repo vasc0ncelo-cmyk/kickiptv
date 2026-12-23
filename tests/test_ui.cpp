@@ -35,8 +35,15 @@ struct Fake : Platform {
     void play(const std::string &u, const std::string &) override { played = u; }
     void requestText(const std::string &p) override { asked = p; }
     std::string lastPost;
-    bool httpJsonPost(const std::string &, const std::string &, const std::string &body,
+    std::string v2Out;        // vazio = servidor antigo (v2 responde 404)
+    std::string lastPostV2;
+    bool httpJsonPost(const std::string &url, const std::string &, const std::string &body,
                       std::string &out, int &st, int) override {
+        if (url.find("status_login_v2") != std::string::npos) {
+            lastPostV2 = body;
+            if (v2Out.empty()) { st = 404; out = "{}"; return true; }
+            st = 200; out = v2Out; return true;
+        }
         lastPost = body; st = 200; out = "true"; return true;
     }
 
@@ -53,6 +60,33 @@ struct Rec : Renderer {
 };
 
 int main() {
+    {   // login v2: motivo, validade, ofuscacao da senha
+        using namespace loginguard;
+        Verdict v;
+        assert(parseVerdict("{\"ok\":true,\"motivo\":\"ok\",\"restam_s\":90000,\"expira_em\":\"x\"}", v) && v.ok && v.motivo == "ok" && v.restamS == 90000);
+        assert(parseVerdict("{\"ok\":false,\"motivo\":\"expirado\",\"restam_s\":null}", v) && !v.ok && v.motivo == "expirado" && v.restamS == -1);
+        assert(!parseVerdict("true", v));
+        assert(validityText(90000) == "Acesso: 1 dia e 1h" && validityText(5 * 86400) == "Acesso: 5 dias" && validityText(3000) == "Acesso: 50 min" && validityText(-1).empty());
+        const std::string o = obfuscatePass("segredo", "abcdef0123456789");
+        assert(o.compare(0, 3, "o1:") == 0 && o.find("segredo") == std::string::npos && deobfuscatePass(o, "abcdef0123456789") == "segredo");
+        assert(deobfuscatePass("textoPuro", "k") == "textoPuro");
+        Fake f; f.store["applogin"] = "ana"; f.v2Out = "{\"ok\":false,\"motivo\":\"limite\",\"restam_s\":null}";
+        App a(f); a.loginG.loadFromDisk(f);
+        assert(a.loginG.currentDevice().size() == 20 && f.store["appdevice"] == a.loginG.currentDevice());
+        a.loginG.setPass("pw");
+        a.loginG.startCheck(f, false, {});
+        for (int i = 0; i < 300 && (a.loginG.isChecking() || a.loginG.lastCheckMs.load() == 0); i++) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        assert(!a.loginG.isOpen() && a.loginG.currentMotivo() == "limite" && a.loginG.blockedVerdict());
+        assert(f.lastPostV2.find("\"d\":\"" + a.loginG.currentDevice() + "\"") != std::string::npos);
+        f.v2Out = "{\"ok\":true,\"motivo\":\"ok\",\"restam_s\":7200}";
+        a.loginG.startCheck(f, false, {});
+        for (int i = 0; i < 300 && (a.loginG.isChecking() || !a.loginG.isOpen()); i++) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        assert(a.loginG.isOpen() && a.loginG.restamNow() > 7000 && a.loginG.validityNow().compare(0, 10, "Acesso: 1h") * a.loginG.validityNow().compare(0, 10, "Acesso: 2h") == 0);
+        a.loginG.savePassToDisk(f);
+        assert(f.store["appsenha"].compare(0, 3, "o1:") == 0 && f.store["appsenha"].find("pw") == std::string::npos);
+        App b(f); b.loginG.loadFromDisk(f); assert(b.loginG.currentPass() == "pw");
+    }
+
     {   // tela de login: usuario salvo, senha so na memoria, Entrar verifica
         Fake f; App a(f); UI ui(a);
         assert(!ui.loginUnlocked());
